@@ -1,7 +1,12 @@
 package com.vektorlog.gps.ui.live
 
 import android.Manifest
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
+import android.content.Intent
 import android.os.Build
+import androidx.core.net.toUri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
@@ -27,12 +32,17 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Explore
+import androidx.compose.material.icons.filled.FlashlightOn
+import androidx.compose.material.icons.filled.HealthAndSafety
 import androidx.compose.material.icons.filled.LocationOn
 import androidx.compose.material.icons.filled.LocalParking
+import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Route
 import androidx.compose.material.icons.filled.SatelliteAlt
+import androidx.compose.material.icons.filled.Security
+import androidx.compose.material.icons.filled.Sos
 import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material.icons.filled.WbSunny
 import androidx.compose.material.icons.filled.Warning
@@ -43,6 +53,7 @@ import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -80,12 +91,18 @@ import com.vektorlog.gps.data.model.TrackingProfile
 import com.vektorlog.gps.data.model.TrackingState
 import com.vektorlog.gps.data.model.WaypointCategory
 import com.vektorlog.gps.data.prefs.VektorLogSettings
+import com.vektorlog.gps.domain.AltitudePhysiologyEngine
 import com.vektorlog.gps.domain.BacktrackCalculator
 import com.vektorlog.gps.domain.BatteryEfficiencyEngine
 import com.vektorlog.gps.domain.BiomechanicsAnalyticsEngine
+import com.vektorlog.gps.domain.CrashDetectorPhase
 import com.vektorlog.gps.domain.GeoMath
 import com.vektorlog.gps.domain.GeoPoint
+import com.vektorlog.gps.domain.MagneticDeclinationEngine
+import com.vektorlog.gps.domain.SafetyBeaconEngine
+import com.vektorlog.gps.domain.SecurityThreatLevel
 import com.vektorlog.gps.domain.SolarCalculator
+import com.vektorlog.gps.domain.TacticalGridEngine
 import com.vektorlog.gps.service.LocationTrackerService
 import com.vektorlog.gps.ui.components.GnssSkyplotView
 import com.vektorlog.gps.ui.components.MapViewportState
@@ -94,13 +111,16 @@ import com.vektorlog.gps.ui.labelRes
 import com.vektorlog.gps.ui.localizedLabel
 import com.vektorlog.gps.ui.theme.VektorColors
 import com.vektorlog.gps.util.FormatUtils
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import java.util.Locale
 
 @Composable
 fun LiveScreen(
     container: VektorLogContainer,
     onOpenFullMap: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    onQuickLock: () -> Unit = {}
 ) {
     val context = LocalContext.current
     val view = LocalView.current
@@ -118,8 +138,33 @@ fun LiveScreen(
     val ghostTrack by repo.ghostTrack.collectAsStateWithLifecycle()
     val ghostPoints by repo.ghostTrackPoints.collectAsStateWithLifecycle()
     val ghostStatus by repo.ghostRouteStatus.collectAsStateWithLifecycle()
+    val gnssSecurity by repo.gnssSecurityStatus.collectAsStateWithLifecycle()
+    val crashAlert by repo.crashAlertState.collectAsStateWithLifecycle()
+    val deadManState by repo.deadManSwitchState.collectAsStateWithLifecycle()
     val latestParking by repo.latestParkingWaypointFlow.collectAsStateWithLifecycle(initialValue = null)
     val savedPlaces by repo.allPlacesFlow.collectAsStateWithLifecycle(initialValue = emptyList())
+
+    var showSosDialog by remember { mutableStateOf(false) }
+    var showMorseStrobe by remember { mutableStateOf(false) }
+    var morseLightOn by remember { mutableStateOf(false) }
+    var showBaroCalDialog by remember { mutableStateOf(false) }
+    var baroKnownAltText by remember { mutableStateOf("") }
+
+    LaunchedEffect(showMorseStrobe) {
+        if (!showMorseStrobe) {
+            morseLightOn = false
+            return@LaunchedEffect
+        }
+        val pattern = SafetyBeaconEngine.morseSosPattern(180L)
+        while (showMorseStrobe) {
+            for (step in pattern) {
+                if (!showMorseStrobe) break
+                morseLightOn = step.lightOn
+                delay(step.durationMs)
+            }
+        }
+        morseLightOn = false
+    }
 
     var hasLocationPerm by remember {
         mutableStateOf(LocationTrackerService.hasLocationPermission(context))
@@ -274,7 +319,18 @@ fun LiveScreen(
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
-                StatusPill(trackingState)
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    if (settings.appLockEnabled && settings.appLockPinHash.isNotBlank()) {
+                        IconButton(onClick = onQuickLock, modifier = Modifier.size(34.dp)) {
+                            Icon(
+                                Icons.Default.Lock,
+                                contentDescription = stringResource(R.string.action_lock_now),
+                                tint = VektorColors.Cyan
+                            )
+                        }
+                    }
+                    StatusPill(trackingState)
+                }
             }
         }
 
@@ -294,6 +350,54 @@ fun LiveScreen(
                             permissionLauncher.launch(requiredPermissions)
                         }) {
                             Text(stringResource(R.string.live_grant_permission))
+                        }
+                    }
+                }
+            }
+        }
+
+        // Active Crash / Fall Impact Countdown Alert Banner
+        if (crashAlert.phase == CrashDetectorPhase.ALERT_COUNTDOWN ||
+            crashAlert.phase == CrashDetectorPhase.SOS_TRIGGERED
+        ) {
+            item {
+                Card(
+                    colors = CardDefaults.cardColors(containerColor = Color(0xFF3A0B0B)),
+                    border = BorderStroke(1.5.dp, VektorColors.Coral),
+                    shape = RoundedCornerShape(16.dp)
+                ) {
+                    Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Icon(Icons.Default.Sos, contentDescription = null, tint = VektorColors.Coral)
+                            Spacer(Modifier.width(8.dp))
+                            Text(
+                                text = if (crashAlert.phase == CrashDetectorPhase.SOS_TRIGGERED) {
+                                    stringResource(R.string.live_crash_sos_triggered)
+                                } else {
+                                    stringResource(
+                                        R.string.live_crash_countdown_fmt,
+                                        crashAlert.peakImpactG,
+                                        crashAlert.countdownRemainingSec
+                                    )
+                                },
+                                fontWeight = FontWeight.Bold,
+                                color = Color.White
+                            )
+                        }
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            OutlinedButton(
+                                onClick = { LocationTrackerService.cancelCrashAlert(context) },
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Text(stringResource(R.string.live_crash_im_ok), color = VektorColors.Emerald)
+                            }
+                            Button(
+                                onClick = { showSosDialog = true },
+                                colors = ButtonDefaults.buttonColors(containerColor = VektorColors.Coral),
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Text(stringResource(R.string.live_sos_open_btn), color = Color.White)
+                            }
                         }
                     }
                 }
@@ -854,9 +958,16 @@ fun LiveScreen(
                                 Text(backtrackGuidance.targetName, fontWeight = FontWeight.SemiBold)
                                 Text(
                                     text = "${FormatUtils.formatDistance(backtrackGuidance.distanceMeters, settings.unitSystem)} • " +
-                                        "${backtrackGuidance.cardinalDirection} (${backtrackGuidance.trueBearingDeg.toInt()}°)",
+                                        "${backtrackGuidance.cardinalDirection} (${backtrackGuidance.trueBearingDeg.toInt()}°T)",
                                     style = MaterialTheme.typography.bodyMedium,
                                     color = VektorColors.Cyan
+                                )
+                                val decl = MagneticDeclinationEngine.estimateDeclinationDeg(telemetry.latitude, telemetry.longitude)
+                                val magBrg = MagneticDeclinationEngine.trueToMagneticBearing(backtrackGuidance.trueBearingDeg, decl)
+                                Text(
+                                    text = stringResource(R.string.live_backtrack_mag_fmt, magBrg.toInt(), decl),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
                             }
                             Column(horizontalAlignment = Alignment.End) {
@@ -894,8 +1005,119 @@ fun LiveScreen(
             }
         }
 
-        // Barometer & Pressure Trend Card
+        // Security Sentinel, Dead-Man Switch & Offline SOS Safety Shield Card
         item {
+            val secColor = when (gnssSecurity.threatLevel) {
+                SecurityThreatLevel.SECURE -> VektorColors.Emerald
+                SecurityThreatLevel.ADVISORY -> VektorColors.Amber
+                SecurityThreatLevel.SUSPICIOUS, SecurityThreatLevel.COMPROMISED -> VektorColors.Coral
+            }
+            Card(
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
+                border = BorderStroke(
+                    1.dp,
+                    if (deadManState.isOverdue || gnssSecurity.threatLevel != SecurityThreatLevel.SECURE) {
+                        VektorColors.Coral
+                    } else {
+                        secColor.copy(alpha = 0.5f)
+                    }
+                ),
+                shape = RoundedCornerShape(18.dp)
+            ) {
+                Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Icon(Icons.Default.Security, contentDescription = null, tint = secColor)
+                            Spacer(Modifier.width(8.dp))
+                            Text(
+                                text = stringResource(R.string.live_safety_shield_title),
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                        Text(
+                            text = stringResource(
+                                R.string.live_gnss_trust_fmt,
+                                stringResource(gnssSecurity.threatLevel.labelRes()),
+                                gnssSecurity.trustScore
+                            ),
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = secColor
+                        )
+                    }
+                    if (gnssSecurity.flags.isNotEmpty()) {
+                        Text(
+                            text = gnssSecurity.flags.joinToString(" • ") { context.getString(it.labelRes()) },
+                            fontSize = 11.sp,
+                            color = VektorColors.Coral
+                        )
+                    }
+                    if (deadManState.enabled) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = if (deadManState.isOverdue) {
+                                    stringResource(R.string.live_deadman_overdue)
+                                } else {
+                                    stringResource(
+                                        R.string.live_deadman_remaining_fmt,
+                                        FormatUtils.formatDuration(deadManState.remainingSeconds * 1000L)
+                                    )
+                                },
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = if (deadManState.isOverdue || deadManState.isWarningWindow) VektorColors.Coral else VektorColors.Amber
+                            )
+                            OutlinedButton(
+                                onClick = {
+                                    LocationTrackerService.checkInSafety(context)
+                                    scope.launch {
+                                        snackbarHostState.showSnackbar(context.getString(R.string.live_deadman_checked_in))
+                                    }
+                                },
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
+                            ) {
+                                Text(stringResource(R.string.live_deadman_checkin_btn), fontSize = 11.sp)
+                            }
+                        }
+                    }
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedButton(
+                            onClick = { showSosDialog = true },
+                            modifier = Modifier.weight(1f),
+                            border = BorderStroke(1.dp, VektorColors.Coral.copy(alpha = 0.7f))
+                        ) {
+                            Icon(Icons.Default.HealthAndSafety, contentDescription = null, tint = VektorColors.Coral, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text(stringResource(R.string.live_sos_kit_btn), fontSize = 12.sp, color = VektorColors.Coral)
+                        }
+                        OutlinedButton(
+                            onClick = { showMorseStrobe = true },
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Icon(Icons.Default.FlashlightOn, contentDescription = null, tint = VektorColors.Amber, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text(stringResource(R.string.live_morse_sos_btn), fontSize = 12.sp)
+                        }
+                    }
+                }
+            }
+        }
+
+        // Barometer, Pressure Trend & Altitude Physiology Card
+        item {
+            val effAltM = baro.barometricAltitudeM ?: telemetry.altitudeM
+            val altPhys = remember(effAltM.toInt(), baro.pressureHpa?.toInt()) {
+                AltitudePhysiologyEngine.evaluate(effAltM, baro.pressureHpa)
+            }
             Card(
                 colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
                 border = BorderStroke(
@@ -904,46 +1126,70 @@ fun LiveScreen(
                 ),
                 shape = RoundedCornerShape(18.dp)
             ) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(14.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Column {
-                        Text(
-                            text = stringResource(R.string.live_barometer),
-                            style = MaterialTheme.typography.titleSmall,
-                            fontWeight = FontWeight.Bold
-                        )
-                        val pressureHpa = baro.pressureHpa
-                        Text(
-                            text = if (baro.available && pressureHpa != null) {
-                                stringResource(R.string.live_baro_reading_fmt, pressureHpa, baro.trendHpaPerHour)
-                            } else {
-                                stringResource(R.string.live_baro_standby)
-                            },
-                            style = MaterialTheme.typography.bodySmall,
-                            color = if (baro.stormWarning) VektorColors.Coral else MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                        if (baro.stormWarning) {
+                Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(Modifier.weight(1f)) {
                             Text(
-                                text = stringResource(R.string.live_baro_storm),
-                                style = MaterialTheme.typography.labelSmall,
-                                color = VektorColors.Coral,
+                                text = stringResource(R.string.live_barometer),
+                                style = MaterialTheme.typography.titleSmall,
                                 fontWeight = FontWeight.Bold
                             )
+                            val pressureHpa = baro.pressureHpa
+                            Text(
+                                text = if (baro.available && pressureHpa != null) {
+                                    stringResource(R.string.live_baro_reading_fmt, pressureHpa, baro.trendHpaPerHour)
+                                } else {
+                                    stringResource(R.string.live_baro_standby)
+                                },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = if (baro.stormWarning) VektorColors.Coral else MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            if (baro.stormWarning) {
+                                Text(
+                                    text = stringResource(R.string.live_baro_storm),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = VektorColors.Coral,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
+                        }
+                        Column(horizontalAlignment = Alignment.End) {
+                            baro.barometricAltitudeM?.let { bAlt ->
+                                Text(
+                                    text = FormatUtils.formatAltitude(bAlt, settings.unitSystem),
+                                    style = MaterialTheme.typography.titleMedium,
+                                    color = VektorColors.Emerald,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
+                            if (baro.available && baro.pressureHpa != null && trackingState != TrackingState.IDLE) {
+                                TextButton(
+                                    onClick = {
+                                        baroKnownAltText = effAltM.toInt().toString()
+                                        showBaroCalDialog = true
+                                    },
+                                    contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp)
+                                ) {
+                                    Text(stringResource(R.string.live_baro_calibrate_btn), fontSize = 11.sp)
+                                }
+                            }
                         }
                     }
-                    baro.barometricAltitudeM?.let { bAlt ->
-                        Text(
-                            text = FormatUtils.formatAltitude(bAlt, settings.unitSystem),
-                            style = MaterialTheme.typography.titleMedium,
-                            color = VektorColors.Emerald,
-                            fontWeight = FontWeight.Bold
-                        )
-                    }
+                    Text(
+                        text = stringResource(
+                            R.string.live_alt_phys_fmt,
+                            altPhys.effectiveOxygenPct,
+                            altPhys.airDensityKgM3,
+                            altPhys.waterBoilingPointC,
+                            stringResource(altPhys.riskTier.labelRes())
+                        ),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
                 }
             }
         }
@@ -1055,6 +1301,171 @@ fun LiveScreen(
             },
             dismissButton = {
                 TextButton(onClick = { showWaypointDialog = false }) {
+                    Text(stringResource(R.string.action_cancel))
+                }
+            }
+        )
+    }
+
+    if (showSosDialog) {
+        val lastKnown = remember(telemetry.hasFix) {
+            if (!telemetry.hasFix) LocationTrackerService.getBestLastKnownLocation(context) else null
+        }
+        val lat = if (telemetry.hasFix) telemetry.latitude else lastKnown?.latitude ?: Double.NaN
+        val lon = if (telemetry.hasFix) telemetry.longitude else lastKnown?.longitude ?: Double.NaN
+        val alt = if (telemetry.hasFix) telemetry.altitudeM else lastKnown?.altitude ?: 0.0
+        val reason = when {
+            crashAlert.phase == CrashDetectorPhase.ALERT_COUNTDOWN || crashAlert.phase == CrashDetectorPhase.SOS_TRIGGERED ->
+                "Impact/Fall Alert (${String.format(Locale.US, "%.1fG", crashAlert.peakImpactG)})"
+            deadManState.isOverdue -> "Dead-Man Switch Overdue"
+            else -> "Manual Emergency SOS"
+        }
+        val sosMessage = remember(lat, lon, alt, telemetry.batteryPercent, reason, settings.emergencyContactName) {
+            SafetyBeaconEngine.buildSosDispatchMessage(
+                latitude = lat,
+                longitude = lon,
+                altitudeM = alt,
+                accuracyM = telemetry.accuracyM,
+                speedMps = telemetry.speedMps,
+                bearingDeg = telemetry.bearingDeg,
+                batteryPercent = telemetry.batteryPercent,
+                timestampMs = if (telemetry.timestampMs > 0L) telemetry.timestampMs else System.currentTimeMillis(),
+                reasonLabel = reason,
+                contactName = settings.emergencyContactName
+            )
+        }
+        val mgrsStr = remember(lat, lon) { TacticalGridEngine.toMgrs(lat, lon, 5) }
+        val plusStr = remember(lat, lon) { TacticalGridEngine.encodePlusCode(lat, lon, 11) }
+
+        AlertDialog(
+            onDismissRequest = { showSosDialog = false },
+            title = { Text(stringResource(R.string.live_sos_dialog_title), color = VektorColors.Coral, fontWeight = FontWeight.Bold) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(stringResource(R.string.live_sos_mgrs_fmt, mgrsStr), fontSize = 12.sp, fontWeight = FontWeight.Bold, color = VektorColors.Cyan)
+                    Text(stringResource(R.string.live_sos_plus_fmt, plusStr), fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = VektorColors.Emerald)
+                    Text(sosMessage, fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Button(
+                            onClick = {
+                                val smsUri = "smsto:${settings.emergencyContactPhone.trim()}".toUri()
+                                val smsIntent = Intent(Intent.ACTION_SENDTO, smsUri).apply {
+                                    putExtra("sms_body", sosMessage)
+                                }
+                                runCatching { context.startActivity(smsIntent) }
+                            },
+                            colors = ButtonDefaults.buttonColors(containerColor = VektorColors.Coral),
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Text(stringResource(R.string.live_sos_sms_btn), color = Color.White, fontSize = 12.sp)
+                        }
+                        OutlinedButton(
+                            onClick = {
+                                val shareIntent = Intent(Intent.ACTION_SEND).apply {
+                                    type = "text/plain"
+                                    putExtra(Intent.EXTRA_TEXT, sosMessage)
+                                }
+                                runCatching {
+                                    context.startActivity(Intent.createChooser(shareIntent, context.getString(R.string.live_sos_dialog_title)))
+                                }
+                            },
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Text(stringResource(R.string.live_sos_share_btn), fontSize = 12.sp)
+                        }
+                    }
+                    OutlinedButton(
+                        onClick = {
+                            val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                            cm?.setPrimaryClip(ClipData.newPlainText("VektorLog SOS", sosMessage))
+                            scope.launch {
+                                snackbarHostState.showSnackbar(context.getString(R.string.live_sos_copied))
+                            }
+                        },
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(stringResource(R.string.live_sos_copy_btn), fontSize = 12.sp)
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showSosDialog = false }) {
+                    Text(stringResource(R.string.action_close))
+                }
+            }
+        )
+    }
+
+    if (showMorseStrobe) {
+        AlertDialog(
+            onDismissRequest = { showMorseStrobe = false },
+            containerColor = if (morseLightOn) Color.White else Color.Black,
+            title = {
+                Text(
+                    text = "···  ---  ···   SOS",
+                    color = if (morseLightOn) Color.Black else VektorColors.Coral,
+                    fontWeight = FontWeight.Black
+                )
+            },
+            text = {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(140.dp)
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(if (morseLightOn) Color.White else Color(0xFF111111)),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = stringResource(R.string.live_morse_strobe_desc),
+                        color = if (morseLightOn) Color.Black else Color.White,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showMorseStrobe = false }) {
+                    Text(
+                        stringResource(R.string.action_stop),
+                        color = if (morseLightOn) Color.Black else VektorColors.Coral
+                    )
+                }
+            }
+        )
+    }
+
+    if (showBaroCalDialog) {
+        AlertDialog(
+            onDismissRequest = { showBaroCalDialog = false },
+            title = { Text(stringResource(R.string.live_baro_cal_title)) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(stringResource(R.string.live_baro_cal_desc), fontSize = 12.sp)
+                    OutlinedTextField(
+                        value = baroKnownAltText,
+                        onValueChange = { baroKnownAltText = it },
+                        label = { Text(stringResource(R.string.live_baro_cal_hint)) },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    val altM = baroKnownAltText.trim().replace(',', '.').toDoubleOrNull()
+                    if (altM != null && altM in -400.0..9_000.0) {
+                        LocationTrackerService.calibrateBarometerKnownAltitude(context, altM)
+                        scope.launch {
+                            snackbarHostState.showSnackbar(context.getString(R.string.live_baro_cal_done, altM.toInt()))
+                        }
+                        showBaroCalDialog = false
+                    }
+                }) {
+                    Text(stringResource(R.string.action_save))
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showBaroCalDialog = false }) {
                     Text(stringResource(R.string.action_cancel))
                 }
             }

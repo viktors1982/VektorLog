@@ -53,7 +53,8 @@ private enum class TopTab(val route: String, val labelRes: Int, val icon: ImageV
 fun VektorLogNavHost(
     container: VektorLogContainer,
     shortcutAction: ShortcutAction?,
-    onConsumeShortcutAction: () -> Unit
+    onConsumeShortcutAction: () -> Unit,
+    onRequestImmediateLock: () -> Unit = {}
 ) {
     val context = LocalContext.current
     val initialOnboardingDone = remember { container.settingsRepository.getCachedOnboardingCompleted() }
@@ -136,7 +137,8 @@ fun VektorLogNavHost(
                             launchSingleTop = true
                             restoreState = true
                         }
-                    }
+                    },
+                    onQuickLock = onRequestImmediateLock
                 )
             }
             composable(TopTab.MAP.route) {
@@ -152,7 +154,10 @@ fun VektorLogNavHost(
                 InsightsScreen(container = container)
             }
             composable(TopTab.SETTINGS.route) {
-                SettingsScreen(container = container)
+                SettingsScreen(
+                    container = container,
+                    onRequestImmediateLock = onRequestImmediateLock
+                )
             }
             composable(
                 route = "track/{trackId}",

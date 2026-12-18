@@ -41,15 +41,24 @@ import com.vektorlog.gps.data.model.TrackingState
 import com.vektorlog.gps.data.model.WaypointCategory
 import com.vektorlog.gps.data.prefs.VektorLogSettings
 import com.vektorlog.gps.domain.ActivityModeClassifier
+import com.vektorlog.gps.domain.AltitudePhysiologyEngine
 import com.vektorlog.gps.domain.BarometerAltitudeEngine
 import com.vektorlog.gps.domain.BiomechanicsAnalyticsEngine
+import com.vektorlog.gps.domain.CrashDetectorPhase
+import com.vektorlog.gps.domain.CrashFallDetectionEngine
+import com.vektorlog.gps.domain.DeadManSwitchState
 import com.vektorlog.gps.domain.FilterConfig
 import com.vektorlog.gps.domain.FilterDecision
 import com.vektorlog.gps.domain.GeofenceEngine
 import com.vektorlog.gps.domain.GhostRouteSessionTracker
 import com.vektorlog.gps.domain.GnssGeometryEngine
+import com.vektorlog.gps.domain.GnssSecuritySentinel
+import com.vektorlog.gps.domain.LiveGnssSecurityStatus
+import com.vektorlog.gps.domain.MagneticDeclinationEngine
 import com.vektorlog.gps.domain.RawGpsFix
 import com.vektorlog.gps.domain.RejectionReason
+import com.vektorlog.gps.domain.SafetyBeaconEngine
+import com.vektorlog.gps.domain.SecurityThreatLevel
 import com.vektorlog.gps.domain.TrackAnalyticsEngine
 import com.vektorlog.gps.domain.TrackPointFilter
 import com.vektorlog.gps.domain.TrackingGuardEngine
@@ -93,6 +102,16 @@ class LocationTrackerService : LifecycleService(), LocationListenerCompat, Senso
     private val guardEngine = TrackingGuardEngine()
     private val geofenceEngine = GeofenceEngine()
     private val ghostSessionTracker = GhostRouteSessionTracker()
+    private val gnssSecuritySentinel = GnssSecuritySentinel()
+    private val crashFallEngine = CrashFallDetectionEngine()
+
+    @Volatile
+    private var deadManDeadlineMs: Long = 0L
+    @Volatile
+    private var deadManOverdueNotified: Boolean = false
+    private var lastSpoofAlertNotifMs: Long = 0L
+    private var lastCrashNotifPhase: CrashDetectorPhase = CrashDetectorPhase.MONITORING
+    private var accelerometerRegistered: Boolean = false
 
     @Volatile
     private var currentSettings: VektorLogSettings = VektorLogSettings()
@@ -232,11 +251,19 @@ class LocationTrackerService : LifecycleService(), LocationListenerCompat, Senso
                     settings.customIntervalMs != currentSettings.customIntervalMs ||
                     settings.customMinDistanceM != currentSettings.customMinDistanceM
                 val unitsChanged = settings.unitSystem != currentSettings.unitSystem
+                val crashChanged = settings.crashDetectionEnabled != currentSettings.crashDetectionEnabled
+                val deadManChanged = settings.deadManSwitchMinutes != currentSettings.deadManSwitchMinutes
                 currentSettings = settings
                 if (settings.audioSplitCuesEnabled) {
                     audioCueCoach.ensureInitialized()
                 }
                 syncFloatingHud(settings)
+                if (crashChanged && activeTrack != null) {
+                    syncAccelerometerRegistration(settings.crashDetectionEnabled)
+                }
+                if (deadManChanged && activeTrack != null) {
+                    resetDeadManDeadline(settings.deadManSwitchMinutes)
+                }
                 if (profileChanged && (locationRegistered || activeTrack != null)) {
                     currentIntervalMs = settings.effectiveIntervalMs()
                     reregisterLocationUpdates()
@@ -347,6 +374,41 @@ class LocationTrackerService : LifecycleService(), LocationListenerCompat, Senso
             ACTION_HIDE_HUD -> {
                 floatingHud.hide()
                 lifecycleScope.launch { settingsRepository.setFloatingHud(enabled = false) }
+            }
+            ACTION_CHECK_IN_SAFETY -> {
+                resetDeadManDeadline(currentSettings.deadManSwitchMinutes)
+                if (activeTrack == null && !isForegroundStarted) {
+                    stopSelfSafely()
+                    return START_NOT_STICKY
+                }
+            }
+            ACTION_CANCEL_CRASH_ALERT -> {
+                val resetState = crashFallEngine.cancelAlert()
+                lastCrashNotifPhase = CrashDetectorPhase.MONITORING
+                repository.updateCrashAlertState(resetState)
+                if (activeTrack == null && !isForegroundStarted) {
+                    stopSelfSafely()
+                    return START_NOT_STICKY
+                }
+            }
+            ACTION_CALIBRATE_BAROMETER -> {
+                val knownAlt = intent?.getDoubleExtra(EXTRA_KNOWN_ALTITUDE_M, Double.NaN) ?: Double.NaN
+                val hpa = lastBarometerHpa
+                if (knownAlt.isFinite() && hpa != null) {
+                    val newP0 = barometerEngine.calibrateKnownAltitudeManual(hpa, knownAlt)
+                    val curBaro = repository.barometerSnapshot.value
+                    repository.updateBarometerSnapshot(
+                        curBaro.copy(
+                            barometricAltitudeM = knownAlt,
+                            seaLevelPressureHpa = newP0,
+                            updatedAtMs = System.currentTimeMillis()
+                        )
+                    )
+                }
+                if (activeTrack == null && !isForegroundStarted) {
+                    stopSelfSafely()
+                    return START_NOT_STICKY
+                }
             }
             ACTION_STOP -> {
                 lifecycleScope.launch {
@@ -523,6 +585,12 @@ class LocationTrackerService : LifecycleService(), LocationListenerCompat, Senso
         }
 
         isManualPaused = false
+        gnssSecuritySentinel.reset()
+        crashFallEngine.reset()
+        lastCrashNotifPhase = CrashDetectorPhase.MONITORING
+        repository.updateGnssSecurityStatus(LiveGnssSecurityStatus())
+        repository.updateCrashAlertState(crashFallEngine.currentState(System.currentTimeMillis()))
+        resetDeadManDeadline(currentSettings.deadManSwitchMinutes)
         repository.setTrackingState(TrackingState.RECORDING)
         currentIntervalMs = currentSettings.effectiveIntervalMs()
 
@@ -556,8 +624,16 @@ class LocationTrackerService : LifecycleService(), LocationListenerCompat, Senso
         }
         activeTrack = null
         ghostSessionTracker.reset()
+        gnssSecuritySentinel.reset()
+        crashFallEngine.reset()
+        lastCrashNotifPhase = CrashDetectorPhase.MONITORING
+        deadManDeadlineMs = 0L
+        deadManOverdueNotified = false
         repository.setTrackingState(TrackingState.IDLE)
         repository.updateGhostRouteStatus(null)
+        repository.updateGnssSecurityStatus(LiveGnssSecurityStatus())
+        repository.updateCrashAlertState(crashFallEngine.currentState(System.currentTimeMillis()))
+        repository.updateDeadManSwitchState(DeadManSwitchState())
         repository.updateLiveTelemetry(
             repository.liveTelemetry.value.copy(
                 activeTrackId = null,
@@ -591,6 +667,30 @@ class LocationTrackerService : LifecycleService(), LocationListenerCompat, Senso
                         batteryPercent = readBatteryPercent()
                     )
                 )
+                // Tick Crash/Fall countdown timer if active
+                if (currentSettings.crashDetectionEnabled) {
+                    val crashState = crashFallEngine.onTick(now, currentSettings.crashSensitivity)
+                    repository.updateCrashAlertState(crashState)
+                    maybeNotifyCrashPhase(crashState)
+                }
+                // Tick Backcountry Dead-Man Switch check-in timer
+                val dmsMins = currentSettings.deadManSwitchMinutes
+                if (dmsMins > 0 && deadManDeadlineMs > 0L) {
+                    val dmsState = SafetyBeaconEngine.evaluateDeadManSwitch(
+                        intervalMinutes = dmsMins,
+                        deadlineEpochMs = deadManDeadlineMs,
+                        nowMs = now,
+                        alreadyFired = deadManOverdueNotified
+                    )
+                    repository.updateDeadManSwitchState(dmsState)
+                    if (dmsState.isOverdue && !deadManOverdueNotified) {
+                        deadManOverdueNotified = true
+                        postAlertNotification(
+                            title = localizedString(R.string.notif_deadman_overdue_title),
+                            body = localizedString(R.string.notif_deadman_overdue_body)
+                        )
+                    }
+                }
                 if (isForegroundStarted && now - lastNotificationRefreshMs >= 5_000L) {
                     updateNotification()
                 }
@@ -723,13 +823,81 @@ class LocationTrackerService : LifecycleService(), LocationListenerCompat, Senso
         } else {
             repository.updateBarometerSnapshot(BarometerSnapshot(available = false))
         }
+        syncAccelerometerRegistration(currentSettings.crashDetectionEnabled)
+    }
+
+    private fun syncAccelerometerRegistration(enable: Boolean) {
+        val accel = sensorManager.getDefaultSensor(Sensor.TYPE_ACCELEROMETER) ?: return
+        if (enable && !accelerometerRegistered) {
+            runCatching {
+                sensorManager.registerListener(this, accel, SensorManager.SENSOR_DELAY_GAME)
+                accelerometerRegistered = true
+            }
+        } else if (!enable && accelerometerRegistered) {
+            runCatching { sensorManager.unregisterListener(this, accel) }
+            accelerometerRegistered = false
+            crashFallEngine.reset()
+            lastCrashNotifPhase = CrashDetectorPhase.MONITORING
+            repository.updateCrashAlertState(crashFallEngine.currentState(System.currentTimeMillis()))
+        }
+    }
+
+    private fun resetDeadManDeadline(minutes: Int) {
+        deadManOverdueNotified = false
+        if (minutes > 0) {
+            val now = System.currentTimeMillis()
+            deadManDeadlineMs = now + minutes * 60_000L
+            repository.updateDeadManSwitchState(
+                SafetyBeaconEngine.evaluateDeadManSwitch(minutes, deadManDeadlineMs, now, false)
+            )
+        } else {
+            deadManDeadlineMs = 0L
+            repository.updateDeadManSwitchState(DeadManSwitchState())
+        }
+    }
+
+    private fun maybeNotifyCrashPhase(state: com.vektorlog.gps.domain.CrashAlertState) {
+        if (state.phase == lastCrashNotifPhase) return
+        lastCrashNotifPhase = state.phase
+        when (state.phase) {
+            CrashDetectorPhase.ALERT_COUNTDOWN -> {
+                postAlertNotification(
+                    title = localizedString(R.string.notif_crash_detected_title),
+                    body = localizedString(R.string.notif_crash_detected_body, state.peakImpactG, state.countdownRemainingSec)
+                )
+            }
+            CrashDetectorPhase.SOS_TRIGGERED -> {
+                postAlertNotification(
+                    title = localizedString(R.string.notif_crash_sos_title),
+                    body = localizedString(R.string.notif_crash_sos_body)
+                )
+            }
+            else -> Unit
+        }
     }
 
     private fun unregisterSensors() {
         runCatching { sensorManager.unregisterListener(this) }
+        accelerometerRegistered = false
     }
 
     override fun onSensorChanged(event: SensorEvent) {
+        if (event.sensor.type == Sensor.TYPE_ACCELEROMETER) {
+            if (!currentSettings.crashDetectionEnabled || event.values.size < 3) return
+            val now = System.currentTimeMillis()
+            val state = crashFallEngine.onAccelerometerSample(
+                axMps2 = event.values[0],
+                ayMps2 = event.values[1],
+                azMps2 = event.values[2],
+                timestampMs = now,
+                sensitivity = currentSettings.crashSensitivity
+            )
+            if (state.phase != CrashDetectorPhase.MONITORING || repository.crashAlertState.value.phase != CrashDetectorPhase.MONITORING) {
+                repository.updateCrashAlertState(state)
+                maybeNotifyCrashPhase(state)
+            }
+            return
+        }
         if (event.sensor.type == Sensor.TYPE_PRESSURE) {
             val hpa = event.values.firstOrNull() ?: return
             lastBarometerHpa = hpa
@@ -774,6 +942,12 @@ class LocationTrackerService : LifecycleService(), LocationListenerCompat, Senso
         } else {
             null
         }
+        val isMock = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            location.isMock
+        } else {
+            @Suppress("DEPRECATION")
+            location.isFromMockProvider
+        }
         val rawFix = RawGpsFix(
             timestampMs = now,
             latitude = location.latitude,
@@ -783,17 +957,17 @@ class LocationTrackerService : LifecycleService(), LocationListenerCompat, Senso
             bearingDeg = if (location.hasBearing()) location.bearing else 0f,
             accuracyM = if (location.hasAccuracy()) location.accuracy else 20f,
             verticalAccuracyM = vertAcc,
-            provider = location.provider ?: "gps"
+            provider = if (isMock) "mock:${location.provider ?: "gps"}" else (location.provider ?: "gps")
         )
 
         lifecycleScope.launch(Dispatchers.Default) {
             stateMutex.withLock {
-                handleIncomingFixLocked(rawFix)
+                handleIncomingFixLocked(rawFix, isMock)
             }
         }
     }
 
-    private suspend fun handleIncomingFixLocked(fix: RawGpsFix) {
+    private suspend fun handleIncomingFixLocked(fix: RawGpsFix, isMockFix: Boolean = false) {
         if (activeTrack == null) return
         // Prefer pure GPS fixes when GPS is actively locking; suppress interleaved secondary provider jitter
         val isPrimaryGps = fix.provider.equals(LocationManager.GPS_PROVIDER, ignoreCase = true)
@@ -810,6 +984,32 @@ class LocationTrackerService : LifecycleService(), LocationListenerCompat, Senso
         // Always update basic live preview coordinates even if paused
         val prevTelemetry = repository.liveTelemetry.value
         val gnss = repository.gnssSnapshot.value
+
+        // Evaluate Real-Time GNSS Anti-Spoofing, Anti-Jamming & Mock-Location Sentinel
+        if (settings.spoofingSentinelEnabled) {
+            val secStatus = gnssSecuritySentinel.evaluateLive(
+                gnss = gnss,
+                latitude = fix.latitude,
+                longitude = fix.longitude,
+                fixTimestampMs = fix.timestampMs,
+                systemWallTimeMs = System.currentTimeMillis(),
+                isMockProvider = isMockFix,
+                speedMps = fix.speedMps,
+                accuracyM = fix.accuracyM
+            )
+            repository.updateGnssSecurityStatus(secStatus)
+            val nowMs = System.currentTimeMillis()
+            if ((secStatus.threatLevel == SecurityThreatLevel.SUSPICIOUS ||
+                    secStatus.threatLevel == SecurityThreatLevel.COMPROMISED) &&
+                nowMs - lastSpoofAlertNotifMs >= 60_000L
+            ) {
+                lastSpoofAlertNotifMs = nowMs
+                postAlertNotification(
+                    title = localizedString(R.string.notif_gnss_security_title),
+                    body = localizedString(R.string.notif_gnss_security_body, secStatus.trustScore)
+                )
+            }
+        }
 
         if (isManualPaused) {
             repository.updateLiveTelemetry(
@@ -1019,6 +1219,10 @@ class LocationTrackerService : LifecycleService(), LocationListenerCompat, Senso
             (trackDistanceM / (totalDur / 1000.0)).toFloat()
         }
 
+        val magDecl = MagneticDeclinationEngine.estimateDeclinationDeg(accepted.latitude, accepted.longitude)
+        val magBrg = MagneticDeclinationEngine.trueToMagneticBearing(fix.bearingDeg, magDecl)
+        val altPhys = AltitudePhysiologyEngine.evaluate(elevDelta.fusedAltitudeM, lastBarometerHpa)
+
         val liveTelemetry = LiveLocationTelemetry(
             hasFix = true,
             latitude = accepted.latitude,
@@ -1052,7 +1256,11 @@ class LocationTrackerService : LifecycleService(), LocationListenerCompat, Senso
             isAutoPaused = guard.shouldAutoPause,
             lowBatteryDowngraded = guard.shouldDowngradeToBatterySaver,
             activeIntervalMs = currentIntervalMs,
-            timestampMs = fix.timestampMs
+            timestampMs = fix.timestampMs,
+            isMockFix = isMockFix,
+            magneticDeclinationDeg = magDecl,
+            magneticBearingDeg = magBrg,
+            effectiveOxygenPct = altPhys.effectiveOxygenPct
         )
         repository.updateLiveTelemetry(liveTelemetry)
 
@@ -1376,11 +1584,15 @@ class LocationTrackerService : LifecycleService(), LocationListenerCompat, Senso
         const val ACTION_DROP_WAYPOINT = "com.vektorlog.gps.ACTION_DROP_WAYPOINT"
         const val ACTION_HIDE_HUD = "com.vektorlog.gps.ACTION_HIDE_HUD"
         const val ACTION_REFRESH_LOCALE = "com.vektorlog.gps.ACTION_REFRESH_LOCALE"
+        const val ACTION_CHECK_IN_SAFETY = "com.vektorlog.gps.ACTION_CHECK_IN_SAFETY"
+        const val ACTION_CANCEL_CRASH_ALERT = "com.vektorlog.gps.ACTION_CANCEL_CRASH_ALERT"
+        const val ACTION_CALIBRATE_BAROMETER = "com.vektorlog.gps.ACTION_CALIBRATE_BAROMETER"
 
         const val EXTRA_TRACK_NAME = "extra_track_name"
         const val EXTRA_RESUME_EXISTING = "extra_resume_existing"
         const val EXTRA_WAYPOINT_CATEGORY = "extra_waypoint_category"
         const val EXTRA_WAYPOINT_TITLE = "extra_waypoint_title"
+        const val EXTRA_KNOWN_ALTITUDE_M = "extra_known_altitude_m"
 
         internal data class SplitCueDecision(
             val milestoneMeters: Double,
@@ -1565,6 +1777,27 @@ class LocationTrackerService : LifecycleService(), LocationListenerCompat, Senso
         fun refreshLocale(context: Context) {
             if (!isRunning(context)) return
             val intent = Intent(context, LocationTrackerService::class.java).apply { action = ACTION_REFRESH_LOCALE }
+            runCatching { context.startService(intent) }
+        }
+
+        fun checkInSafety(context: Context) {
+            if (!isRunning(context)) return
+            val intent = Intent(context, LocationTrackerService::class.java).apply { action = ACTION_CHECK_IN_SAFETY }
+            runCatching { context.startService(intent) }
+        }
+
+        fun cancelCrashAlert(context: Context) {
+            if (!isRunning(context)) return
+            val intent = Intent(context, LocationTrackerService::class.java).apply { action = ACTION_CANCEL_CRASH_ALERT }
+            runCatching { context.startService(intent) }
+        }
+
+        fun calibrateBarometerKnownAltitude(context: Context, knownAltitudeM: Double) {
+            if (!isRunning(context) || !knownAltitudeM.isFinite()) return
+            val intent = Intent(context, LocationTrackerService::class.java).apply {
+                action = ACTION_CALIBRATE_BAROMETER
+                putExtra(EXTRA_KNOWN_ALTITUDE_M, knownAltitudeM)
+            }
             runCatching { context.startService(intent) }
         }
 

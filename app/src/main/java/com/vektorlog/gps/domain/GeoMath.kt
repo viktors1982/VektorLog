@@ -300,6 +300,8 @@ object GeoMath {
                     lonD, lonM, lonHem
                 )
             }
+            CoordinateFormat.MGRS -> TacticalGridEngine.toMgrs(lat, lon, precisionDigits = 5)
+            CoordinateFormat.PLUS_CODE -> TacticalGridEngine.encodePlusCode(lat, lon, codeLength = 11)
         }
     }
 

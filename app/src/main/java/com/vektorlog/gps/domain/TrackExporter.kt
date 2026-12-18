@@ -32,9 +32,13 @@ object TrackExporter {
         points: List<TrackPointEntity>,
         waypoints: List<WaypointEntity>,
         places: List<SavedPlaceEntity> = emptyList(),
-        redactPrivacyZones: Boolean = true
+        redactPrivacyZones: Boolean = true,
+        privacyOptions: PrivacyExportOptions? = null
     ): ExportPayload {
-        val redacted = PrivacyZoneRedactor.redact(points, waypoints, places, redactPrivacyZones)
+        val effOpts = privacyOptions ?: PrivacyExportOptions(redactPrivacyZones = redactPrivacyZones)
+        val obf = GeoPrivacyObfuscator.obfuscate(points, waypoints, places, effOpts)
+        val redacted = RedactionResult(obf.points, obf.waypoints, obf.totalRemovedPoints, obf.privacyZoneRedactedWaypoints)
+        val metaTimeMs = if (obf.timestampsAnonymized) GeoPrivacyObfuscator.ANONYMIZED_EPOCH_MS else track.startedAtMs
         val sb = StringBuilder(redacted.points.size * 140 + 512)
         sb.appendLine("""<?xml version="1.0" encoding="UTF-8"?>""")
         sb.appendLine(
@@ -45,7 +49,7 @@ object TrackExporter {
         if (track.notes.isNotBlank()) {
             sb.appendLine("    <desc>${escapeXml(track.notes)}</desc>")
         }
-        sb.appendLine("    <time>${formatIso(track.startedAtMs)}</time>")
+        sb.appendLine("    <time>${formatIso(metaTimeMs)}</time>")
         sb.appendLine("  </metadata>")
 
         for (wpt in redacted.waypoints) {
@@ -107,9 +111,12 @@ object TrackExporter {
         points: List<TrackPointEntity>,
         waypoints: List<WaypointEntity>,
         places: List<SavedPlaceEntity> = emptyList(),
-        redactPrivacyZones: Boolean = true
+        redactPrivacyZones: Boolean = true,
+        privacyOptions: PrivacyExportOptions? = null
     ): ExportPayload {
-        val redacted = PrivacyZoneRedactor.redact(points, waypoints, places, redactPrivacyZones)
+        val effOpts = privacyOptions ?: PrivacyExportOptions(redactPrivacyZones = redactPrivacyZones)
+        val obf = GeoPrivacyObfuscator.obfuscate(points, waypoints, places, effOpts)
+        val redacted = RedactionResult(obf.points, obf.waypoints, obf.totalRemovedPoints, obf.privacyZoneRedactedWaypoints)
         val sb = StringBuilder(redacted.points.size * 40 + 1024)
         sb.appendLine("""<?xml version="1.0" encoding="UTF-8"?>""")
         sb.appendLine("""<kml xmlns="http://www.opengis.net/kml/2.2">""")
@@ -166,9 +173,13 @@ object TrackExporter {
         points: List<TrackPointEntity>,
         waypoints: List<WaypointEntity>,
         places: List<SavedPlaceEntity> = emptyList(),
-        redactPrivacyZones: Boolean = true
+        redactPrivacyZones: Boolean = true,
+        privacyOptions: PrivacyExportOptions? = null
     ): ExportPayload {
-        val redacted = PrivacyZoneRedactor.redact(points, waypoints, places, redactPrivacyZones)
+        val effOpts = privacyOptions ?: PrivacyExportOptions(redactPrivacyZones = redactPrivacyZones)
+        val obf = GeoPrivacyObfuscator.obfuscate(points, waypoints, places, effOpts)
+        val redacted = RedactionResult(obf.points, obf.waypoints, obf.totalRemovedPoints, obf.privacyZoneRedactedWaypoints)
+        val metaTimeMs = if (obf.timestampsAnonymized) GeoPrivacyObfuscator.ANONYMIZED_EPOCH_MS else track.startedAtMs
         val features = JSONArray()
 
         val coords = JSONArray()
@@ -193,7 +204,7 @@ object TrackExporter {
                     .put("notes", track.notes)
                     .put("transportMode", track.transportMode.name)
                     .put("distanceMeters", track.distanceMeters)
-                    .put("startedAt", formatIso(track.startedAtMs))
+                    .put("startedAt", formatIso(metaTimeMs))
                     .put("timestampsMs", times)
                     .put("speedsMps", speeds)
             )
@@ -246,9 +257,12 @@ object TrackExporter {
         track: TrackEntity,
         points: List<TrackPointEntity>,
         places: List<SavedPlaceEntity> = emptyList(),
-        redactPrivacyZones: Boolean = true
+        redactPrivacyZones: Boolean = true,
+        privacyOptions: PrivacyExportOptions? = null
     ): ExportPayload {
-        val redacted = PrivacyZoneRedactor.redact(points, emptyList(), places, redactPrivacyZones)
+        val effOpts = privacyOptions ?: PrivacyExportOptions(redactPrivacyZones = redactPrivacyZones)
+        val obf = GeoPrivacyObfuscator.obfuscate(points, emptyList(), places, effOpts)
+        val redacted = RedactionResult(obf.points, emptyList(), obf.totalRemovedPoints, 0)
         val sb = StringBuilder(redacted.points.size * 90 + 160)
         sb.appendLine("timestamp_ms,iso_utc,latitude,longitude,altitude_m,baro_altitude_m,speed_mps,bearing_deg,accuracy_m,satellites,grade_pct,mode,battery_pct")
         for (pt in redacted.points) {
@@ -288,9 +302,12 @@ object TrackExporter {
         track: TrackEntity,
         points: List<TrackPointEntity>,
         places: List<SavedPlaceEntity> = emptyList(),
-        redactPrivacyZones: Boolean = true
+        redactPrivacyZones: Boolean = true,
+        privacyOptions: PrivacyExportOptions? = null
     ): ExportPayload {
-        val redacted = PrivacyZoneRedactor.redact(points, emptyList(), places, redactPrivacyZones)
+        val effOpts = privacyOptions ?: PrivacyExportOptions(redactPrivacyZones = redactPrivacyZones)
+        val obf = GeoPrivacyObfuscator.obfuscate(points, emptyList(), places, effOpts)
+        val redacted = RedactionResult(obf.points, emptyList(), obf.totalRemovedPoints, 0)
         val sport = when (track.transportMode) {
             com.vektorlog.gps.data.model.TransportMode.RUNNING -> "Running"
             com.vektorlog.gps.data.model.TransportMode.CYCLING -> "Biking"
@@ -373,9 +390,12 @@ object TrackExporter {
         track: TrackEntity,
         points: List<TrackPointEntity>,
         places: List<SavedPlaceEntity> = emptyList(),
-        redactPrivacyZones: Boolean = true
+        redactPrivacyZones: Boolean = true,
+        privacyOptions: PrivacyExportOptions? = null
     ): ExportPayload {
-        val redacted = PrivacyZoneRedactor.redact(points, emptyList(), places, redactPrivacyZones)
+        val effOpts = privacyOptions ?: PrivacyExportOptions(redactPrivacyZones = redactPrivacyZones)
+        val obf = GeoPrivacyObfuscator.obfuscate(points, emptyList(), places, effOpts)
+        val redacted = RedactionResult(obf.points, emptyList(), obf.totalRemovedPoints, 0)
         val sb = StringBuilder(redacted.points.size * 150 + 128)
         for (pt in redacted.points) {
             val zdt = Instant.ofEpochMilli(pt.timestampMs).atZone(ZoneOffset.UTC)
@@ -431,6 +451,14 @@ object TrackExporter {
         val dyn = KinematicDynamicsEngine.analyze(pts)
         val carbon = CarbonMobilityEngine.computeTrack(basic.distanceMeters, track.transportMode)
         val audit = GnssGeometryEngine.auditTrack(pts)
+        val secAudit = GnssSecuritySentinel.auditTrackSecurity(pts)
+        val proof = TrackIntegrityEngine.computeProof(track, pts)
+        val power = PowerPhysicsEngine.analyzeTrack(pts, track.transportMode)
+        val geom = RouteGeometryEngine.analyze(pts)
+        val stops = StopDelayAnalyticsEngine.analyze(pts, track.transportMode)
+        val cs = CriticalSpeedEngine.analyzeTrack(pts)
+        val racePred = RacePredictorEngine.analyzeTrack(pts, track.transportMode)
+        val altPhys = AltitudePhysiologyEngine.evaluate(basic.maxAltitudeM)
 
         val sb = StringBuilder(2048)
         sb.appendLine("# VektorLog Super-Analytics Report: ${track.name}")
@@ -447,6 +475,25 @@ object TrackExporter {
         sb.appendLine("- **Eco-Driving / Kinematics**: Score ${dyn.ecoSmoothnessScore}/100 | Peak Accel ${String.format(Locale.US, "%.2f", dyn.peakAccelerationG)}G | Peak Brake ${String.format(Locale.US, "%.2f", dyn.peakBrakingG)}G | Peak Lat ${String.format(Locale.US, "%.2f", dyn.peakLateralG)}G | PKE ${String.format(Locale.US, "%.2f", dyn.positiveKineticEnergyMps2)}")
         sb.appendLine("- **Pacing Strategy**: ${pacing.strategy.name} (2nd-Half Delta ${String.format(Locale.US, "%+.1f%%", pacing.fadePercent)}, Consistency ${pacing.pacingConsistencyScore}/100)")
         sb.appendLine("- **GNSS Integrity Audit**: Grade ${audit.grade} (${audit.integrityScore}/100) | Mean Acc ±${String.format(Locale.US, "%.1f", audit.meanAccuracyM)}m | P95 ±${String.format(Locale.US, "%.1f", audit.p95AccuracyM)}m | Gaps: ${audit.signalGaps.size}")
+        sb.appendLine("- **Security & Forensic Proof**: GNSS Trust ${secAudit.trustScore}/100 (${secAudit.threatLevel.name}) | SHA-256 Seal `${proof.shortFingerprint}`")
+        if (power.isValid) {
+            sb.appendLine("- **Mechanical Power**: Avg ${power.avgPowerWatts}W | NP ${power.normalizedPowerWatts}W | ${String.format(Locale.US, "%.2f", power.wattsPerKg)} W/kg | Peak 5s ${power.peak5sWatts}W | Work ${power.totalWorkKj} kJ")
+        }
+        if (cs.isValid) {
+            sb.appendLine("- **Critical Speed & Reserve**: CS ${String.format(Locale.US, "%.2f", cs.criticalSpeedMps)} m/s | D' ${cs.dPrimeMeters.toInt()}m | Min Anaerobic Battery ${cs.minReservePercent}% | Matches Burned ${cs.matchesBurnedCount}")
+        }
+        if (racePred.isValid) {
+            sb.appendLine("- **VDOT Effective VO₂max**: ${String.format(Locale.US, "%.1f", racePred.altitudeAdjustedVdot)} (5K ${racePred.predictions.firstOrNull()?.let { "${it.predictedTimeMs / 60000}m${(it.predictedTimeMs / 1000) % 60}s" } ?: "—"})")
+        }
+        if (geom.isValid) {
+            sb.appendLine("- **Route Geometry**: Straightness ${String.format(Locale.US, "%.2f", geom.straightnessIndex)} | Fractal D ${String.format(Locale.US, "%.2f", geom.fractalDimension)} | Switchbacks ${geom.switchbacks.size} | Dominant Dir ${geom.dominantDirection}")
+        }
+        if (stops.isValid) {
+            sb.appendLine("- **Stop & Delay Efficiency**: Moving Efficiency ${stops.movingEfficiencyPct}% | Stops ${stops.stopCount} (${String.format(Locale.US, "%.1f", stops.stopsPerKm)}/km) | Stopped ${stops.stoppedDurationMs / 1000}s")
+        }
+        if (basic.maxAltitudeM >= 500.0) {
+            sb.appendLine("- **Peak Altitude Physiology**: Effective O₂ ${String.format(Locale.US, "%.1f%%", altPhys.effectiveOxygenPct)} | Air Density ${String.format(Locale.US, "%.2f", altPhys.airDensityKgM3)} kg/m³ | Boiling Point ${String.format(Locale.US, "%.1f°C", altPhys.waterBoilingPointC)} | Risk ${altPhys.riskTier.name}")
+        }
         if (climbs.climbs.isNotEmpty()) {
             sb.appendLine()
             sb.appendLine("## Categorized Climbs (Fiets Index & VAM)")

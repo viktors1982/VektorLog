@@ -70,5 +70,9 @@ data class LiveLocationTelemetry(
     val isAutoPaused: Boolean = false,
     val lowBatteryDowngraded: Boolean = false,
     val activeIntervalMs: Long = 5_000L,
-    val timestampMs: Long = 0L
+    val timestampMs: Long = 0L,
+    val isMockFix: Boolean = false,
+    val magneticDeclinationDeg: Float = 0f,
+    val magneticBearingDeg: Float = 0f,
+    val effectiveOxygenPct: Float = 20.95f
 )

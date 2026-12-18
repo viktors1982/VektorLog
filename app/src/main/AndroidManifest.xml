@@ -36,6 +36,9 @@
         <intent>
             <action android:name="android.intent.action.TTS_SERVICE" />
         </intent>
+        <intent>
+            <action android:name="com.loghub.suite.ACTION_CHECK_UPDATES" />
+        </intent>
     </queries>
 
     <application

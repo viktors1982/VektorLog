@@ -19,16 +19,23 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.CompareArrows
+import androidx.compose.material.icons.filled.Bolt
 import androidx.compose.material.icons.filled.Build
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.EmojiEvents
+import androidx.compose.material.icons.filled.Explore
+import androidx.compose.material.icons.filled.Fingerprint
+import androidx.compose.material.icons.filled.Landscape
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Route
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Speed
 import androidx.compose.material.icons.filled.Terrain
+import androidx.compose.material.icons.filled.Timer
+import androidx.compose.material.icons.filled.Traffic
 import androidx.compose.material.icons.filled.VerifiedUser
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -76,6 +83,7 @@ import com.vektorlog.gps.VektorLogContainer
 import com.vektorlog.gps.data.model.TrackColorMode
 import com.vektorlog.gps.data.model.TransportMode
 import com.vektorlog.gps.data.prefs.VektorLogSettings
+import com.vektorlog.gps.domain.AltitudePhysiologyEngine
 import com.vektorlog.gps.domain.AutoLapEngine
 import com.vektorlog.gps.domain.AutoLapResult
 import com.vektorlog.gps.domain.BestEffortsEngine
@@ -85,20 +93,40 @@ import com.vektorlog.gps.domain.BiomechanicsSummary
 import com.vektorlog.gps.domain.CarbonMobilityEngine
 import com.vektorlog.gps.domain.ClimbAnalysisResult
 import com.vektorlog.gps.domain.ClimbDetectionEngine
+import com.vektorlog.gps.domain.CriticalSpeedEngine
+import com.vektorlog.gps.domain.CriticalSpeedSummary
 import com.vektorlog.gps.domain.GeoMath
 import com.vektorlog.gps.domain.GeoPoint
 import com.vektorlog.gps.domain.GnssGeometryEngine
+import com.vektorlog.gps.domain.GnssSecuritySentinel
+import com.vektorlog.gps.domain.IntegrityStatus
+import com.vektorlog.gps.domain.IntegrityVerificationResult
 import com.vektorlog.gps.domain.KinematicDynamicsEngine
 import com.vektorlog.gps.domain.KinematicDynamicsSummary
 import com.vektorlog.gps.domain.PacingAnalysis
 import com.vektorlog.gps.domain.PacingAndZonesEngine
+import com.vektorlog.gps.domain.PowerPhysicsEngine
+import com.vektorlog.gps.domain.PowerPhysicsSummary
+import com.vektorlog.gps.domain.RacePredictorEngine
+import com.vektorlog.gps.domain.RouteGeometryEngine
+import com.vektorlog.gps.domain.RouteGeometrySummary
 import com.vektorlog.gps.domain.RouteMatchSummary
 import com.vektorlog.gps.domain.RouteSimilarityEngine
+import com.vektorlog.gps.domain.RunningPerformancePrediction
+import com.vektorlog.gps.domain.SecurityThreatLevel
+import com.vektorlog.gps.domain.StopDelayAnalyticsEngine
+import com.vektorlog.gps.domain.StopDelaySummary
 import com.vektorlog.gps.domain.TrackAnalyticsEngine
+import com.vektorlog.gps.domain.TrackComparisonEngine
+import com.vektorlog.gps.domain.TrackComparisonSummary
 import com.vektorlog.gps.domain.TrackQualityAudit
+import com.vektorlog.gps.domain.TrackSecurityAudit
+import com.vektorlog.gps.ui.components.AnaerobicBatteryChart
+import com.vektorlog.gps.ui.components.CompassWindRoseChart
 import com.vektorlog.gps.ui.components.FrictionCircleChart
 import com.vektorlog.gps.ui.components.GradeDistributionBar
 import com.vektorlog.gps.ui.components.MapViewportState
+import com.vektorlog.gps.ui.components.RouteComparisonDeltaChart
 import com.vektorlog.gps.ui.components.SpeedZonesBarChart
 import com.vektorlog.gps.ui.components.TelemetryLineChart
 import com.vektorlog.gps.ui.components.VektorMapCanvas
@@ -137,10 +165,14 @@ fun TrackDetailScreen(
         TrackAnalyticsEngine.analyzeTrack(track, points, settings.unitSystem)
     }
 
-    val biomechanics by produceState<BiomechanicsSummary?>(initialValue = null, track, points) {
+    val biomechanics by produceState<BiomechanicsSummary?>(initialValue = null, track, points, settings.userWeightKg) {
         value = if (points.size >= 2) {
             withContext(Dispatchers.Default) {
-                BiomechanicsAnalyticsEngine.analyze(points, track?.transportMode ?: TransportMode.UNKNOWN)
+                BiomechanicsAnalyticsEngine.analyze(
+                    points = points,
+                    transportMode = track?.transportMode ?: TransportMode.UNKNOWN,
+                    bodyWeightKg = settings.userWeightKg.toDouble()
+                )
             }
         } else null
     }
@@ -199,6 +231,71 @@ fun TrackDetailScreen(
     }
     val carbonMetrics = remember(analytics.distanceMeters, track?.transportMode) {
         CarbonMobilityEngine.computeTrack(analytics.distanceMeters, track?.transportMode ?: TransportMode.UNKNOWN)
+    }
+
+    var integrityRefreshTick by remember { mutableIntStateOf(0) }
+    val securityAudit by produceState<TrackSecurityAudit?>(initialValue = null, points) {
+        value = if (points.size >= 2) {
+            withContext(Dispatchers.Default) { GnssSecuritySentinel.auditTrackSecurity(points) }
+        } else null
+    }
+    val integrityResult by produceState<IntegrityVerificationResult?>(
+        initialValue = null,
+        trackId,
+        points,
+        integrityRefreshTick
+    ) {
+        value = if (points.isNotEmpty()) {
+            withContext(Dispatchers.IO) { repo.verifyTrackIntegrity(trackId) }
+        } else null
+    }
+    val powerPhysics by produceState<PowerPhysicsSummary?>(initialValue = null, track, points, settings.userWeightKg) {
+        value = if (points.size >= 4) {
+            withContext(Dispatchers.Default) {
+                PowerPhysicsEngine.analyzeTrack(
+                    points = points,
+                    mode = track?.transportMode ?: TransportMode.UNKNOWN,
+                    bodyMassKg = settings.userWeightKg.toDouble()
+                )
+            }
+        } else null
+    }
+    val criticalSpeed by produceState<CriticalSpeedSummary?>(initialValue = null, points) {
+        value = if (points.size >= 10) {
+            withContext(Dispatchers.Default) { CriticalSpeedEngine.analyzeTrack(points) }
+        } else null
+    }
+    val racePrediction by produceState<RunningPerformancePrediction?>(initialValue = null, track, points) {
+        value = if (points.size >= 10) {
+            withContext(Dispatchers.Default) {
+                RacePredictorEngine.analyzeTrack(points, track?.transportMode ?: TransportMode.UNKNOWN)
+            }
+        } else null
+    }
+    val routeGeometry by produceState<RouteGeometrySummary?>(initialValue = null, points) {
+        value = if (points.size >= 4) {
+            withContext(Dispatchers.Default) { RouteGeometryEngine.analyze(points) }
+        } else null
+    }
+    val stopDelay by produceState<StopDelaySummary?>(initialValue = null, track, points) {
+        value = if (points.size >= 3) {
+            withContext(Dispatchers.Default) {
+                StopDelayAnalyticsEngine.analyze(points, track?.transportMode ?: TransportMode.UNKNOWN)
+            }
+        } else null
+    }
+    val comparisonSummary by produceState<TrackComparisonSummary?>(initialValue = null, points, routeMatches) {
+        val matches = routeMatches?.matchedEfforts.orEmpty()
+        val bestRef = matches.firstOrNull { it.trackId != trackId }
+        value = if (bestRef != null && points.size >= 4) {
+            val refPts = withContext(Dispatchers.IO) { repo.getPointsForTrack(bestRef.trackId) }
+            withContext(Dispatchers.Default) {
+                TrackComparisonEngine.compareByDistance(points, refPts, bestRef.trackName)
+            }
+        } else null
+    }
+    val peakAltPhys = remember(analytics.maxAltitudeM) {
+        AltitudePhysiologyEngine.evaluate(analytics.maxAltitudeM)
     }
 
     var viewport by remember { mutableStateOf(MapViewportState()) }
@@ -915,6 +1012,447 @@ fun TrackDetailScreen(
                 }
             }
 
+            // Cryptographic Forensic Integrity & GNSS Anti-Spoofing Audit Card
+            if (integrityResult != null || securityAudit != null) {
+                item {
+                    val ir = integrityResult
+                    val sa = securityAudit
+                    val sealCol = when (ir?.status) {
+                        IntegrityStatus.VERIFIED -> VektorColors.Emerald
+                        IntegrityStatus.MODIFIED -> VektorColors.Coral
+                        else -> VektorColors.Amber
+                    }
+                    val trustCol = when (sa?.threatLevel) {
+                        SecurityThreatLevel.SECURE -> VektorColors.Emerald
+                        SecurityThreatLevel.ADVISORY -> VektorColors.Amber
+                        else -> VektorColors.Coral
+                    }
+                    Card(
+                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
+                        border = BorderStroke(1.dp, sealCol.copy(alpha = 0.55f)),
+                        shape = RoundedCornerShape(16.dp)
+                    ) {
+                        Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Icon(Icons.Default.Fingerprint, contentDescription = null, tint = sealCol)
+                                    Spacer(Modifier.width(6.dp))
+                                    Text(stringResource(R.string.track_forensic_title), fontWeight = FontWeight.Bold)
+                                }
+                                ir?.let {
+                                    Text(
+                                        text = stringResource(it.status.labelRes()),
+                                        fontSize = 11.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = sealCol
+                                    )
+                                }
+                            }
+                            ir?.let {
+                                Text(
+                                    text = stringResource(R.string.track_forensic_seal_fmt, it.computedProof.shortFingerprint),
+                                    fontSize = 11.sp,
+                                    color = VektorColors.Cyan
+                                )
+                            }
+                            sa?.let {
+                                Text(
+                                    text = stringResource(
+                                        R.string.track_security_audit_fmt,
+                                        it.trustScore,
+                                        stringResource(it.threatLevel.labelRes()),
+                                        it.teleportCount,
+                                        it.timeReversalCount
+                                    ),
+                                    fontSize = 11.sp,
+                                    color = trustCol
+                                )
+                            }
+                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                OutlinedButton(
+                                    onClick = {
+                                        scope.launch {
+                                            val proof = withContext(Dispatchers.IO) { repo.sealTrackIntegrity(trackId) }
+                                            integrityRefreshTick++
+                                            if (proof != null) {
+                                                snackbarHostState.showSnackbar(
+                                                    context.getString(R.string.track_forensic_sealed_snackbar, proof.shortFingerprint)
+                                                )
+                                            }
+                                        }
+                                    },
+                                    modifier = Modifier.weight(1f),
+                                    contentPadding = PaddingValues(horizontal = 6.dp, vertical = 6.dp)
+                                ) {
+                                    Text(stringResource(R.string.track_forensic_seal_btn), fontSize = 11.sp)
+                                }
+                                OutlinedButton(
+                                    onClick = { shareExportFile("PROOF") },
+                                    modifier = Modifier.weight(1f),
+                                    contentPadding = PaddingValues(horizontal = 6.dp, vertical = 6.dp)
+                                ) {
+                                    Text(stringResource(R.string.track_forensic_export_btn), fontSize = 11.sp)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Distance-Aligned Route Comparison Delta Card (Current vs Matched PR)
+            comparisonSummary?.takeIf { it.isValid }?.let { cmp ->
+                item {
+                    val ahead = cmp.finalTimeDeltaSec <= 0f
+                    Card(
+                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
+                        border = BorderStroke(1.dp, (if (ahead) VektorColors.Emerald else VektorColors.Coral).copy(alpha = 0.55f)),
+                        shape = RoundedCornerShape(16.dp)
+                    ) {
+                        Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
+                                    Icon(Icons.AutoMirrored.Filled.CompareArrows, contentDescription = null, tint = VektorColors.Cyan)
+                                    Spacer(Modifier.width(6.dp))
+                                    Text(
+                                        text = stringResource(R.string.track_compare_title_fmt, cmp.referenceTrackName.take(20)),
+                                        fontWeight = FontWeight.Bold,
+                                        maxLines = 1
+                                    )
+                                }
+                                val sign = if (cmp.finalTimeDeltaSec <= 0f) "-" else "+"
+                                Text(
+                                    text = "$sign${FormatUtils.formatDurationCompact((abs(cmp.finalTimeDeltaSec) * 1000f).toLong())}",
+                                    fontWeight = FontWeight.Bold,
+                                    color = if (ahead) VektorColors.Emerald else VektorColors.Coral
+                                )
+                            }
+                            RouteComparisonDeltaChart(stations = cmp.stations)
+                            Text(
+                                text = stringResource(
+                                    R.string.track_compare_meta_fmt,
+                                    cmp.maxAheadSec.toInt(),
+                                    cmp.maxBehindSec.toInt(),
+                                    cmp.bestGainProgressPct,
+                                    cmp.worstLossProgressPct
+                                ),
+                                fontSize = 11.sp,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                }
+            }
+
+            // Physics-Based Mechanical Power Card (Watts, 30s NP, W/kg, Peak Windows, Work kJ)
+            powerPhysics?.takeIf { it.isValid }?.let { pw ->
+                item {
+                    Card(
+                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+                        shape = RoundedCornerShape(16.dp)
+                    ) {
+                        Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Icon(Icons.Default.Bolt, contentDescription = null, tint = VektorColors.Amber)
+                                    Spacer(Modifier.width(6.dp))
+                                    Text(stringResource(R.string.track_power_title), fontWeight = FontWeight.Bold)
+                                }
+                                Text(
+                                    text = String.format(Locale.US, "%.2f W/kg", pw.wattsPerKg),
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = VektorColors.Amber
+                                )
+                            }
+                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                                StatCol(stringResource(R.string.track_power_avg), "${pw.avgPowerWatts} W")
+                                StatCol(stringResource(R.string.track_power_np), "${pw.normalizedPowerWatts} W")
+                                StatCol(stringResource(R.string.track_power_work), "${pw.totalWorkKj} kJ")
+                                StatCol(stringResource(R.string.track_power_vi), String.format(Locale.US, "%.2f", pw.variabilityIndex))
+                            }
+                            Text(
+                                text = stringResource(
+                                    R.string.track_power_peaks_fmt,
+                                    pw.peak5sWatts,
+                                    pw.peak60sWatts,
+                                    pw.peak300sWatts
+                                ),
+                                fontSize = 11.sp,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            if (pw.wattsSeries.size >= 2) {
+                                TelemetryLineChart(
+                                    values = pw.wattsSeries,
+                                    lineColor = VektorColors.Amber,
+                                    minLabel = stringResource(R.string.track_power_chart_label),
+                                    maxLabel = "${pw.maxPowerWatts} W"
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Monod-Scherrer Critical Speed (CS), D' & Skiba Anaerobic Battery Curve Card
+            criticalSpeed?.takeIf { it.isValid }?.let { cs ->
+                item {
+                    Card(
+                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+                        shape = RoundedCornerShape(16.dp)
+                    ) {
+                        Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Icon(Icons.Default.Timer, contentDescription = null, tint = VektorColors.Emerald)
+                                    Spacer(Modifier.width(6.dp))
+                                    Text(stringResource(R.string.track_cs_title), fontWeight = FontWeight.Bold)
+                                }
+                                Text(
+                                    text = stringResource(R.string.track_cs_min_batt_fmt, cs.minReservePercent),
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = if (cs.minReservePercent <= 25) VektorColors.Coral else VektorColors.Emerald
+                                )
+                            }
+                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                                StatCol(stringResource(R.string.track_cs_speed), FormatUtils.formatSpeed(cs.criticalSpeedMps, settings.unitSystem))
+                                StatCol(stringResource(R.string.track_cs_pace), FormatUtils.formatPace(cs.criticalSpeedMps, settings.unitSystem))
+                                StatCol("D'", "${cs.dPrimeMeters.toInt()} m")
+                                StatCol(stringResource(R.string.track_cs_matches), "${cs.matchesBurnedCount}")
+                            }
+                            AnaerobicBatteryChart(reserveCurvePct = cs.reserveCurvePercent)
+                        }
+                    }
+                }
+            }
+
+            // Jack Daniels VDOT & Race Time Predictor Card (Running)
+            racePrediction?.takeIf { it.isValid }?.let { rp ->
+                item {
+                    Card(
+                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
+                        border = BorderStroke(1.dp, VektorColors.Cyan.copy(alpha = 0.5f)),
+                        shape = RoundedCornerShape(16.dp)
+                    ) {
+                        Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(stringResource(R.string.track_vdot_title), fontWeight = FontWeight.Bold)
+                                Text(
+                                    text = String.format(Locale.US, "VDOT %.1f", rp.altitudeAdjustedVdot),
+                                    fontWeight = FontWeight.Black,
+                                    color = VektorColors.Cyan
+                                )
+                            }
+                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                                rp.predictions.forEach { pred ->
+                                    StatCol(pred.label, FormatUtils.formatDuration(pred.predictedTimeMs))
+                                }
+                            }
+                            Text(
+                                text = stringResource(
+                                    R.string.track_vdot_paces_fmt,
+                                    FormatUtils.formatPace(rp.trainingPaces.easySpeedMps, settings.unitSystem),
+                                    FormatUtils.formatPace(rp.trainingPaces.thresholdSpeedMps, settings.unitSystem),
+                                    FormatUtils.formatPace(rp.trainingPaces.intervalSpeedMps, settings.unitSystem)
+                                ),
+                                fontSize = 11.sp,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                }
+            }
+
+            // Route Geometry, Tortuosity, Fractal Dimension, Switchbacks & Polar Compass Wind-Rose Card
+            routeGeometry?.takeIf { it.isValid }?.let { rg ->
+                item {
+                    Card(
+                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+                        shape = RoundedCornerShape(16.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(14.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Icon(Icons.Default.Explore, contentDescription = null, tint = VektorColors.Cyan)
+                                    Spacer(Modifier.width(6.dp))
+                                    Text(stringResource(R.string.track_geom_title), fontWeight = FontWeight.Bold)
+                                }
+                                Text(
+                                    text = stringResource(
+                                        R.string.track_geom_metrics_fmt,
+                                        rg.straightnessIndex,
+                                        rg.tortuosityRatio,
+                                        rg.fractalDimension
+                                    ),
+                                    fontSize = 12.sp
+                                )
+                                Text(
+                                    text = stringResource(
+                                        R.string.track_geom_turns_fmt,
+                                        rg.switchbacks.size,
+                                        rg.totalHeadingTurnDeg.toInt(),
+                                        rg.dominantDirection
+                                    ),
+                                    fontSize = 11.sp,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            Spacer(Modifier.width(8.dp))
+                            CompassWindRoseChart(sectors = rg.compassWindRose)
+                        }
+                    }
+                }
+            }
+
+            // Stop-Delay, Congestion & Bottleneck Hotspots Card (Tap Hotspot -> Jump Map/Replay)
+            stopDelay?.takeIf { it.isValid }?.let { sd ->
+                item {
+                    Card(
+                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+                        shape = RoundedCornerShape(16.dp)
+                    ) {
+                        Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Icon(Icons.Default.Traffic, contentDescription = null, tint = VektorColors.Amber)
+                                    Spacer(Modifier.width(6.dp))
+                                    Text(stringResource(R.string.track_stops_title), fontWeight = FontWeight.Bold)
+                                }
+                                Text(
+                                    text = stringResource(R.string.track_stops_eff_fmt, sd.movingEfficiencyPct),
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = if (sd.movingEfficiencyPct >= 80) VektorColors.Emerald else VektorColors.Amber
+                                )
+                            }
+                            Text(
+                                text = stringResource(
+                                    R.string.track_stops_breakdown_fmt,
+                                    FormatUtils.formatDurationCompact(sd.cruisingDurationMs),
+                                    FormatUtils.formatDurationCompact(sd.slowCrawlDurationMs),
+                                    FormatUtils.formatDurationCompact(sd.stoppedDurationMs)
+                                ),
+                                fontSize = 12.sp
+                            )
+                            Text(
+                                text = stringResource(
+                                    R.string.track_stops_meta_fmt,
+                                    sd.stopCount,
+                                    sd.stopsPerKm,
+                                    FormatUtils.formatDurationCompact(sd.longestStopMs)
+                                ),
+                                fontSize = 11.sp,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            sd.delayHotspots.take(3).forEachIndexed { idx, spot ->
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clickable {
+                                            val targetIdx = spot.pointIndex.coerceIn(0, points.lastIndex.coerceAtLeast(0))
+                                            playbackIdx = targetIdx
+                                            viewport = viewport.copy(centerLat = spot.latitude, centerLon = spot.longitude)
+                                        }
+                                        .padding(vertical = 3.dp),
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    Text(
+                                        text = stringResource(
+                                            R.string.track_stop_hotspot_fmt,
+                                            idx + 1,
+                                            FormatUtils.formatTime(spot.startedAtMs)
+                                        ),
+                                        fontSize = 11.sp,
+                                        color = VektorColors.Cyan
+                                    )
+                                    Text(
+                                        text = FormatUtils.formatDurationCompact(spot.durationMs),
+                                        fontSize = 11.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = VektorColors.Amber
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Alpine Altitude Physiology & Hypoxia Card (shown when peak altitude >= 500m)
+            if (analytics.maxAltitudeM >= 500.0) {
+                item {
+                    Card(
+                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+                        shape = RoundedCornerShape(16.dp)
+                    ) {
+                        Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Icon(Icons.Default.Landscape, contentDescription = null, tint = VektorColors.Sky)
+                                    Spacer(Modifier.width(6.dp))
+                                    Text(stringResource(R.string.track_altitude_phys_title), fontWeight = FontWeight.Bold)
+                                }
+                                Text(
+                                    text = stringResource(peakAltPhys.riskTier.labelRes()),
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = VektorColors.Sky
+                                )
+                            }
+                            Text(
+                                text = stringResource(
+                                    R.string.track_altitude_phys_fmt,
+                                    peakAltPhys.effectiveOxygenPct,
+                                    peakAltPhys.estimatedRestingSpo2Pct,
+                                    peakAltPhys.waterBoilingPointC,
+                                    peakAltPhys.aerobicVo2PenaltyPct
+                                ),
+                                fontSize = 12.sp
+                            )
+                        }
+                    }
+                }
+            }
+
             // Speed & Elevation Profile Charts
             if (points.size >= 2) {
                 item {
@@ -1125,6 +1663,23 @@ fun TrackDetailScreen(
                             modifier = Modifier.fillMaxWidth()
                         ) {
                             Text(stringResource(R.string.track_toolkit_repair_gaps))
+                        }
+                        OutlinedButton(
+                            onClick = {
+                                scope.launch {
+                                    val newId = withContext(Dispatchers.IO) {
+                                        repo.createReversedTrack(trackId, setAsGhost = true)
+                                    }
+                                    if (newId != null) {
+                                        snackbarHostState.showSnackbar(
+                                            context.getString(R.string.track_snackbar_reversed_ghost)
+                                        )
+                                    }
+                                }
+                            },
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text(stringResource(R.string.track_toolkit_reverse_ghost))
                         }
                         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             OutlinedButton(

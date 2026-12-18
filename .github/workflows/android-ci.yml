@@ -267,16 +267,24 @@ jobs:
           OUT_DIR="$(mktemp -d)"
 
           if [ "$IS_SIGNED" = "true" ] && [ -f "app/build/outputs/apk/release/app-release.apk" ]; then
+            BUILD_TYPE="release"
+            APP_ID="com.vektorlog.gps"
             ASSET_NAME="VektorLog-${TAG}-release.apk"
             cp "app/build/outputs/apk/release/app-release.apk" "${OUT_DIR}/${ASSET_NAME}"
             BUILD_NOTE="Signed minified Release APK (recommended)"
           else
+            BUILD_TYPE="debug"
+            APP_ID="com.vektorlog.gps.debug"
             ASSET_NAME="VektorLog-${TAG}-debug.apk"
             cp "app/build/outputs/apk/debug/app-debug.apk" "${OUT_DIR}/${ASSET_NAME}"
             BUILD_NOTE="Direct Debug APK (no ZIP extraction needed)"
           fi
 
           SHA256="$(sha256sum "${OUT_DIR}/${ASSET_NAME}" | awk '{print $1}')"
+          APK_SIZE="$(stat -c%s "${OUT_DIR}/${ASSET_NAME}")"
+          PUBLISHED_AT="$(date -u +'%Y-%m-%dT%H:%M:%SZ')"
+          APK_URL="https://github.com/${GITHUB_REPOSITORY}/releases/download/${TAG}/${ASSET_NAME}"
+          SHORT_SHA="${GITHUB_SHA:0:7}"
 
           RELEASE_NOTES=$(cat <<EOF
           ## VektorLog ${TAG} (build ${VERSION_CODE:-0})
@@ -285,17 +293,45 @@ jobs:
 
           **Tiešā lejupielāde telefonā:** uzspied uz \`.apk\` faila apakšā pie **Assets** un instalē tieši uz sava Android telefona (nav jāatpako ZIP).
 
-          - Commit: \`${GITHUB_SHA:0:7}\`
+          - Commit: \`${SHORT_SHA}\`
           - APK SHA-256: \`${SHA256}\`
           - Verified automatically by GitHub Actions (full JVM unit test suite, 0 Android Lint errors, Debug + Release APK/AAB).
           EOF
           )
 
+          APP_ID="$APP_ID" TAG="$TAG" VERSION_NAME="$VERSION_NAME" VERSION_CODE="${VERSION_CODE:-0}" \
+          BUILD_TYPE="$BUILD_TYPE" ASSET_NAME="$ASSET_NAME" APK_URL="$APK_URL" APK_SIZE="$APK_SIZE" \
+          SHA256="$SHA256" SHORT_SHA="$SHORT_SHA" PUBLISHED_AT="$PUBLISHED_AT" BUILD_NOTE="$BUILD_NOTE" \
+          python3 - "${OUT_DIR}/update.json" <<'PYEOF'
+          import json, os, sys
+          data = {
+              "appId": "vektorlog",
+              "applicationId": os.environ["APP_ID"],
+              "releasePackageId": "com.vektorlog.gps",
+              "debugPackageId": "com.vektorlog.gps.debug",
+              "tag": os.environ["TAG"],
+              "versionName": os.environ["VERSION_NAME"],
+              "versionCode": int(os.environ["VERSION_CODE"]),
+              "minSdk": 26,
+              "buildType": os.environ["BUILD_TYPE"],
+              "apkName": os.environ["ASSET_NAME"],
+              "apkUrl": os.environ["APK_URL"],
+              "apkSizeBytes": int(os.environ["APK_SIZE"]),
+              "sha256": os.environ["SHA256"],
+              "commit": os.environ["SHORT_SHA"],
+              "publishedAt": os.environ["PUBLISHED_AT"],
+              "releaseNotes": f'{os.environ["BUILD_NOTE"]} — VektorLog {os.environ["TAG"]} (build {os.environ["VERSION_CODE"]}, commit {os.environ["SHORT_SHA"]})'
+          }
+          with open(sys.argv[1], "w", encoding="utf-8") as f:
+              json.dump(data, f, indent=2)
+              f.write("\n")
+          PYEOF
+
           if gh release view "$TAG" >/dev/null 2>&1; then
-            gh release upload "$TAG" "${OUT_DIR}/${ASSET_NAME}" --clobber
+            gh release upload "$TAG" "${OUT_DIR}/${ASSET_NAME}" "${OUT_DIR}/update.json" --clobber
             gh release edit "$TAG" --title "VektorLog ${TAG}" --notes "$RELEASE_NOTES" --latest
           else
-            gh release create "$TAG" "${OUT_DIR}/${ASSET_NAME}" \
+            gh release create "$TAG" "${OUT_DIR}/${ASSET_NAME}" "${OUT_DIR}/update.json" \
               --target "$GITHUB_SHA" \
               --title "VektorLog ${TAG}" \
               --notes "$RELEASE_NOTES" \

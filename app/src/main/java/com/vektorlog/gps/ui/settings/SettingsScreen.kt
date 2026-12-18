@@ -28,6 +28,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -35,12 +36,15 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -55,6 +59,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -73,6 +78,12 @@ import com.vektorlog.gps.data.model.CoordinateFormat
 import com.vektorlog.gps.data.model.TrackingProfile
 import com.vektorlog.gps.data.model.UnitSystem
 import com.vektorlog.gps.data.prefs.VektorLogSettings
+import com.vektorlog.gps.domain.AppSecurityLockEngine
+import com.vektorlog.gps.domain.CrashSensitivity
+import com.vektorlog.gps.domain.EncryptedVaultEngine
+import com.vektorlog.gps.domain.PassphraseStrength
+import com.vektorlog.gps.domain.StorageHealthEngine
+import com.vektorlog.gps.domain.VaultDecryptResult
 import com.vektorlog.gps.service.LocationTrackerService
 import com.vektorlog.gps.service.VektorLogTileService
 import com.vektorlog.gps.ui.labelRes
@@ -90,7 +101,8 @@ import java.io.File
 @Composable
 fun SettingsScreen(
     container: VektorLogContainer,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    onRequestImmediateLock: () -> Unit = {}
 ) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
@@ -99,11 +111,36 @@ fun SettingsScreen(
     val settingsRepo = container.settingsRepository
     val trackingRepo = container.trackingRepository
     val settings by settingsRepo.settingsFlow.collectAsStateWithLifecycle(VektorLogSettings())
+    val allTracks by trackingRepo.allTracksFlow.collectAsStateWithLifecycle(initialValue = emptyList())
+    val storageHealth = remember(allTracks) { StorageHealthEngine.analyze(allTracks) }
 
     var currentLanguage by remember { mutableStateOf(AppLocaleManager.getCurrentLanguage(context)) }
     var tileCacheBytes by remember { mutableLongStateOf(0L) }
     var diagRefreshTick by remember { mutableIntStateOf(0) }
     var isImporting by remember { mutableStateOf(false) }
+
+    // v3.0 Security / Vault / Safety Dialog states
+    var showPinDialog by remember { mutableStateOf(false) }
+    var newPinInput by remember { mutableStateOf("") }
+    var confirmPinInput by remember { mutableStateOf("") }
+    var pinError by remember { mutableStateOf(false) }
+
+    var showExportVaultDialog by remember { mutableStateOf(false) }
+    var vaultExportPass by remember { mutableStateOf("") }
+    var vaultExportConfirm by remember { mutableStateOf("") }
+    var vaultExportError by remember { mutableStateOf(false) }
+
+    var pendingVaultJson by remember { mutableStateOf<Pair<String, String>?>(null) } // (content, displayName)
+    var vaultImportPass by remember { mutableStateOf("") }
+    var vaultImportError by remember { mutableStateOf(false) }
+
+    var showContactDialog by remember { mutableStateOf(false) }
+    var contactNameInput by remember { mutableStateOf("") }
+    var contactPhoneInput by remember { mutableStateOf("") }
+
+    var weightSliderKg by remember(settings.userWeightKg) {
+        mutableFloatStateOf(settings.userWeightKg.coerceIn(40f, 140f))
+    }
 
     // Local slider state to prevent spamming DataStore on every drag pixel
     var customIntervalSliderSec by remember(settings.customIntervalMs) {
@@ -146,11 +183,34 @@ fun SettingsScreen(
         scope.launch {
             try {
                 val defaultTrackFallback = context.getString(R.string.imported_track_default_name)
+                val displayName = withContext(Dispatchers.IO) {
+                    resolveDocumentDisplayName(context, uri)
+                        ?: uri.lastPathSegment
+                        ?: defaultTrackFallback
+                }
+                // Detect AES-256-GCM Encrypted Vault archives (.vlvault.json) before streaming standard formats
+                val detectedVaultContent = withContext(Dispatchers.IO) {
+                    runCatching {
+                        context.contentResolver.openInputStream(uri)?.use { stream ->
+                            val headerBuf = ByteArray(256)
+                            val read = stream.read(headerBuf)
+                            if (read > 0 && EncryptedVaultEngine.isEncryptedVault(String(headerBuf, 0, read))) {
+                                context.contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() }
+                            } else {
+                                null
+                            }
+                        }
+                    }.getOrNull()
+                }
+                if (detectedVaultContent != null) {
+                    pendingVaultJson = detectedVaultContent to displayName
+                    vaultImportPass = ""
+                    vaultImportError = false
+                    return@launch
+                }
+
                 val summary = withContext(Dispatchers.IO) {
                     runCatching {
-                        val displayName = resolveDocumentDisplayName(context, uri)
-                            ?: uri.lastPathSegment
-                            ?: defaultTrackFallback
                         context.contentResolver.openInputStream(uri)?.use { stream ->
                             trackingRepo.importStream(stream, displayName)
                         }
@@ -593,7 +653,212 @@ fun SettingsScreen(
                 }
             }
 
-            // 6. Universal Import (GPX / KML / GeoJSON / VektorLog JSON / Google Maps Timeline) & Backup
+            // 5b. Security, App Lock & Advanced Privacy Obfuscation (v3.0)
+            item {
+                SettingsCard(title = stringResource(R.string.settings_section_security)) {
+                    ToggleRow(
+                        title = stringResource(R.string.settings_spoof_sentinel_title),
+                        subtitle = stringResource(R.string.settings_spoof_sentinel_desc),
+                        checked = settings.spoofingSentinelEnabled,
+                        onCheckedChange = { scope.launch { settingsRepo.setSpoofingSentinelEnabled(it) } }
+                    )
+                    ToggleRow(
+                        title = stringResource(R.string.settings_screen_secure_title),
+                        subtitle = stringResource(R.string.settings_screen_secure_desc),
+                        checked = settings.screenSecurityEnabled,
+                        onCheckedChange = { scope.launch { settingsRepo.setScreenSecurityEnabled(it) } }
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        OutlinedButton(
+                            onClick = {
+                                newPinInput = ""
+                                confirmPinInput = ""
+                                pinError = false
+                                showPinDialog = true
+                            },
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Text(
+                                if (settings.appLockEnabled && settings.appLockPinHash.isNotBlank()) {
+                                    stringResource(R.string.settings_pin_change_btn)
+                                } else {
+                                    stringResource(R.string.settings_pin_setup_btn)
+                                },
+                                fontSize = 11.sp
+                            )
+                        }
+                        if (settings.appLockEnabled && settings.appLockPinHash.isNotBlank()) {
+                            OutlinedButton(
+                                onClick = onRequestImmediateLock,
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Text(stringResource(R.string.action_lock_now), fontSize = 11.sp)
+                            }
+                        }
+                    }
+                    if (settings.appLockEnabled && settings.appLockPinHash.isNotBlank()) {
+                        Text(
+                            text = stringResource(R.string.settings_pin_timeout_label),
+                            fontSize = 12.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Row(
+                            modifier = Modifier.horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            listOf(
+                                0 to stringResource(R.string.settings_timeout_immediate),
+                                60 to "1m",
+                                300 to "5m"
+                            ).forEach { (sec, lbl) ->
+                                FilterChip(
+                                    selected = settings.appLockTimeoutSec == sec,
+                                    onClick = { scope.launch { settingsRepo.setAppPinLock(true, timeoutSec = sec) } },
+                                    label = { Text(lbl, fontSize = 11.sp) }
+                                )
+                            }
+                            FilterChip(
+                                selected = false,
+                                onClick = {
+                                    scope.launch {
+                                        settingsRepo.setAppPinLock(enabled = false, pinHash = "")
+                                        snackbarHostState.showSnackbar(context.getString(R.string.settings_pin_disabled_snackbar))
+                                    }
+                                },
+                                label = { Text(stringResource(R.string.settings_pin_disable_btn), fontSize = 11.sp, color = VektorColors.Coral) }
+                            )
+                        }
+                    }
+
+                    Text(
+                        text = stringResource(R.string.settings_endpoint_trim_label),
+                        fontSize = 12.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Row(
+                        modifier = Modifier.horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        listOf(0f to stringResource(R.string.option_off), 200f to "200m", 500f to "500m", 1000f to "1 km").forEach { (m, lbl) ->
+                            FilterChip(
+                                selected = settings.exportEndpointTrimMeters == m,
+                                onClick = { scope.launch { settingsRepo.setExportObfuscation(endpointTrimMeters = m) } },
+                                label = { Text(lbl, fontSize = 11.sp) }
+                            )
+                        }
+                    }
+
+                    Text(
+                        text = stringResource(R.string.settings_geo_indist_label),
+                        fontSize = 12.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Row(
+                        modifier = Modifier.horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        listOf(0f to stringResource(R.string.option_off), 25f to "±25m", 50f to "±50m", 150f to "±150m").forEach { (m, lbl) ->
+                            FilterChip(
+                                selected = settings.exportGeoIndistinguishabilityMeters == m,
+                                onClick = { scope.launch { settingsRepo.setExportObfuscation(geoIndistMeters = m) } },
+                                label = { Text(lbl, fontSize = 11.sp) }
+                            )
+                        }
+                    }
+
+                    ToggleRow(
+                        title = stringResource(R.string.settings_strip_ts_title),
+                        subtitle = stringResource(R.string.settings_strip_ts_desc),
+                        checked = settings.exportStripTimestamps,
+                        onCheckedChange = { scope.launch { settingsRepo.setExportObfuscation(stripTimestamps = it) } }
+                    )
+                }
+            }
+
+            // 5c. Backcountry Safety: Crash Detection, Dead-Man Switch & SOS Contact + Athlete Profile
+            item {
+                SettingsCard(title = stringResource(R.string.settings_section_safety)) {
+                    ToggleRow(
+                        title = stringResource(R.string.settings_crash_detect_title),
+                        subtitle = stringResource(R.string.settings_crash_detect_desc),
+                        checked = settings.crashDetectionEnabled,
+                        onCheckedChange = { scope.launch { settingsRepo.setCrashDetection(it) } }
+                    )
+                    if (settings.crashDetectionEnabled) {
+                        Row(
+                            modifier = Modifier.horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            CrashSensitivity.entries.forEach { sens ->
+                                FilterChip(
+                                    selected = settings.crashSensitivity == sens,
+                                    onClick = { scope.launch { settingsRepo.setCrashDetection(true, sens) } },
+                                    label = { Text(stringResource(sens.labelRes()), fontSize = 11.sp) }
+                                )
+                            }
+                        }
+                    }
+
+                    Text(
+                        text = stringResource(R.string.settings_deadman_label),
+                        fontSize = 12.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Row(
+                        modifier = Modifier.horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        listOf(0 to stringResource(R.string.option_off), 15 to "15m", 30 to "30m", 60 to "60m", 120 to "120m").forEach { (mins, lbl) ->
+                            FilterChip(
+                                selected = settings.deadManSwitchMinutes == mins,
+                                onClick = { scope.launch { settingsRepo.setDeadManSwitchMinutes(mins) } },
+                                label = { Text(lbl, fontSize = 11.sp) }
+                            )
+                        }
+                    }
+
+                    OutlinedButton(
+                        onClick = {
+                            contactNameInput = settings.emergencyContactName
+                            contactPhoneInput = settings.emergencyContactPhone
+                            showContactDialog = true
+                        },
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(
+                            text = if (settings.emergencyContactPhone.isNotBlank()) {
+                                stringResource(
+                                    R.string.settings_sos_contact_set_fmt,
+                                    settings.emergencyContactName.ifBlank { settings.emergencyContactPhone },
+                                    settings.emergencyContactPhone
+                                )
+                            } else {
+                                stringResource(R.string.settings_sos_contact_add_btn)
+                            },
+                            fontSize = 12.sp
+                        )
+                    }
+
+                    Text(
+                        text = stringResource(R.string.settings_user_weight_fmt, weightSliderKg.toInt()),
+                        fontSize = 12.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Slider(
+                        value = weightSliderKg,
+                        onValueChange = { weightSliderKg = it },
+                        onValueChangeFinished = {
+                            scope.launch { settingsRepo.setUserWeightKg(weightSliderKg) }
+                        },
+                        valueRange = 40f..140f
+                    )
+                }
+            }
+
+            // 6. Universal Import (GPX / KML / GeoJSON / VektorLog JSON / Encrypted Vault / Google Maps Timeline) & Backup
             item {
                 SettingsCard(title = stringResource(R.string.settings_section_data)) {
                     Text(
@@ -636,6 +901,17 @@ fun SettingsScreen(
                     }
                     OutlinedButton(
                         onClick = {
+                            vaultExportPass = ""
+                            vaultExportConfirm = ""
+                            vaultExportError = false
+                            showExportVaultDialog = true
+                        },
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(stringResource(R.string.settings_export_encrypted_vault))
+                    }
+                    OutlinedButton(
+                        onClick = {
                             scope.launch {
                                 val payload = withContext(Dispatchers.IO) { trackingRepo.exportFullBackup() }
                                 val dir = File(context.cacheDir, "exports").apply { mkdirs() }
@@ -653,6 +929,60 @@ fun SettingsScreen(
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         Text(stringResource(R.string.settings_export_backup))
+                    }
+
+                    // Storage Health & Duplicate Track Cleaner
+                    Text(
+                        text = pluralStringResource(
+                            R.plurals.settings_storage_health_fmt,
+                            storageHealth.totalTracks,
+                            storageHealth.totalTracks,
+                            storageHealth.totalPoints,
+                            storageHealth.estimatedDbBytes / 1024L,
+                            storageHealth.healthScore
+                        ),
+                        fontSize = 11.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    if (storageHealth.emptyOrCorruptTrackIds.isNotEmpty() || storageHealth.duplicateTrackIds.isNotEmpty()) {
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            if (storageHealth.emptyOrCorruptTrackIds.isNotEmpty()) {
+                                OutlinedButton(
+                                    onClick = {
+                                        scope.launch {
+                                            val removed = withContext(Dispatchers.IO) { trackingRepo.cleanEmptyTracks() }
+                                            snackbarHostState.showSnackbar(
+                                                context.resources.getQuantityString(R.plurals.settings_cleaned_empty_fmt, removed, removed)
+                                            )
+                                        }
+                                    },
+                                    modifier = Modifier.weight(1f)
+                                ) {
+                                    Text(
+                                        stringResource(R.string.settings_clean_empty_btn, storageHealth.emptyOrCorruptTrackIds.size),
+                                        fontSize = 11.sp
+                                    )
+                                }
+                            }
+                            if (storageHealth.duplicateTrackIds.isNotEmpty()) {
+                                OutlinedButton(
+                                    onClick = {
+                                        scope.launch {
+                                            val removed = withContext(Dispatchers.IO) { trackingRepo.removeDuplicateTracks() }
+                                            snackbarHostState.showSnackbar(
+                                                context.resources.getQuantityString(R.plurals.settings_cleaned_dups_fmt, removed, removed)
+                                            )
+                                        }
+                                    },
+                                    modifier = Modifier.weight(1f)
+                                ) {
+                                    Text(
+                                        stringResource(R.string.settings_clean_dups_btn, storageHealth.duplicateTrackIds.size),
+                                        fontSize = 11.sp
+                                    )
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -691,9 +1021,292 @@ fun SettingsScreen(
                     ) {
                         Text(stringResource(R.string.settings_open_app_settings))
                     }
+                    OutlinedButton(
+                        onClick = {
+                            val hubIntent = Intent("com.loghub.suite.ACTION_CHECK_UPDATES").apply {
+                                putExtra("extra_package_id", context.packageName)
+                                putExtra("extra_auto_check", true)
+                            }
+                            val launched = runCatching {
+                                if (hubIntent.resolveActivity(context.packageManager) != null) {
+                                    context.startActivity(hubIntent)
+                                    true
+                                } else {
+                                    false
+                                }
+                            }.getOrDefault(false)
+                            if (!launched) {
+                                runCatching {
+                                    context.startActivity(
+                                        Intent(Intent.ACTION_VIEW, "https://github.com/viktors1982/LogHub/releases".toUri())
+                                    )
+                                }
+                            }
+                        },
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(stringResource(R.string.settings_check_updates_loghub))
+                    }
                 }
             }
         }
+    }
+
+    // PIN Vault Setup Dialog
+    if (showPinDialog) {
+        AlertDialog(
+            onDismissRequest = { showPinDialog = false },
+            title = { Text(stringResource(R.string.settings_pin_dialog_title)) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(stringResource(R.string.settings_pin_dialog_desc), fontSize = 12.sp)
+                    OutlinedTextField(
+                        value = newPinInput,
+                        onValueChange = {
+                            if (it.length <= 8 && it.all(Char::isDigit)) {
+                                newPinInput = it
+                                pinError = false
+                            }
+                        },
+                        label = { Text(stringResource(R.string.settings_pin_new_hint)) },
+                        visualTransformation = PasswordVisualTransformation(),
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    OutlinedTextField(
+                        value = confirmPinInput,
+                        onValueChange = {
+                            if (it.length <= 8 && it.all(Char::isDigit)) {
+                                confirmPinInput = it
+                                pinError = false
+                            }
+                        },
+                        label = { Text(stringResource(R.string.settings_pin_confirm_hint)) },
+                        visualTransformation = PasswordVisualTransformation(),
+                        singleLine = true,
+                        isError = pinError,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    if (pinError) {
+                        Text(stringResource(R.string.settings_pin_mismatch), color = VektorColors.Coral, fontSize = 11.sp)
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    if (!AppSecurityLockEngine.isValidPinFormat(newPinInput) || newPinInput != confirmPinInput) {
+                        pinError = true
+                        return@TextButton
+                    }
+                    val pinToHash = newPinInput
+                    showPinDialog = false
+                    scope.launch {
+                        val hash = withContext(Dispatchers.Default) { AppSecurityLockEngine.hashPin(pinToHash) }
+                        settingsRepo.setAppPinLock(enabled = true, pinHash = hash)
+                        snackbarHostState.showSnackbar(context.getString(R.string.settings_pin_enabled_snackbar))
+                    }
+                }) {
+                    Text(stringResource(R.string.action_save))
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showPinDialog = false }) {
+                    Text(stringResource(R.string.action_cancel))
+                }
+            }
+        )
+    }
+
+    // Export AES-256-GCM Encrypted Vault Dialog
+    if (showExportVaultDialog) {
+        val strength = remember(vaultExportPass) { EncryptedVaultEngine.evaluatePassphraseStrength(vaultExportPass) }
+        val strengthColor = when (strength) {
+            PassphraseStrength.STRONG -> VektorColors.Emerald
+            PassphraseStrength.FAIR -> VektorColors.Amber
+            PassphraseStrength.WEAK -> VektorColors.Coral
+        }
+        AlertDialog(
+            onDismissRequest = { showExportVaultDialog = false },
+            title = { Text(stringResource(R.string.vault_export_dialog_title)) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(stringResource(R.string.vault_export_dialog_desc), fontSize = 12.sp)
+                    OutlinedTextField(
+                        value = vaultExportPass,
+                        onValueChange = {
+                            vaultExportPass = it
+                            vaultExportError = false
+                        },
+                        label = { Text(stringResource(R.string.vault_passphrase_hint)) },
+                        visualTransformation = PasswordVisualTransformation(),
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    if (vaultExportPass.isNotEmpty()) {
+                        Text(
+                            text = stringResource(R.string.vault_strength_fmt, stringResource(strength.labelRes())),
+                            fontSize = 11.sp,
+                            color = strengthColor,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                    OutlinedTextField(
+                        value = vaultExportConfirm,
+                        onValueChange = {
+                            vaultExportConfirm = it
+                            vaultExportError = false
+                        },
+                        label = { Text(stringResource(R.string.vault_passphrase_confirm_hint)) },
+                        visualTransformation = PasswordVisualTransformation(),
+                        singleLine = true,
+                        isError = vaultExportError,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    if (vaultExportError) {
+                        Text(stringResource(R.string.vault_passphrase_error), color = VektorColors.Coral, fontSize = 11.sp)
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    if (vaultExportPass.length < 6 || vaultExportPass != vaultExportConfirm) {
+                        vaultExportError = true
+                        return@TextButton
+                    }
+                    val chars = vaultExportPass.toCharArray()
+                    showExportVaultDialog = false
+                    scope.launch {
+                        val payload = withContext(Dispatchers.IO) { trackingRepo.exportEncryptedVault(chars) }
+                        chars.fill('\u0000')
+                        val dir = File(context.cacheDir, "exports").apply { mkdirs() }
+                        val outFile = File(dir, payload.fileName)
+                        withContext(Dispatchers.IO) { outFile.writeText(payload.content) }
+                        val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", outFile)
+                        val intent = Intent(Intent.ACTION_SEND).apply {
+                            type = payload.mimeType
+                            putExtra(Intent.EXTRA_STREAM, uri)
+                            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                        }
+                        context.startActivity(Intent.createChooser(intent, payload.fileName))
+                    }
+                }) {
+                    Text(stringResource(R.string.vault_encrypt_export_btn))
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showExportVaultDialog = false }) {
+                    Text(stringResource(R.string.action_cancel))
+                }
+            }
+        )
+    }
+
+    // Decrypt & Import AES-256-GCM Encrypted Vault Dialog
+    pendingVaultJson?.let { (vaultRaw, fileName) ->
+        AlertDialog(
+            onDismissRequest = { pendingVaultJson = null },
+            title = { Text(stringResource(R.string.vault_import_dialog_title)) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(stringResource(R.string.vault_import_dialog_desc, fileName), fontSize = 12.sp)
+                    OutlinedTextField(
+                        value = vaultImportPass,
+                        onValueChange = {
+                            vaultImportPass = it
+                            vaultImportError = false
+                        },
+                        label = { Text(stringResource(R.string.vault_passphrase_hint)) },
+                        visualTransformation = PasswordVisualTransformation(),
+                        singleLine = true,
+                        isError = vaultImportError,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    if (vaultImportError) {
+                        Text(stringResource(R.string.vault_decrypt_failed), color = VektorColors.Coral, fontSize = 11.sp)
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    if (vaultImportPass.isEmpty()) {
+                        vaultImportError = true
+                        return@TextButton
+                    }
+                    val chars = vaultImportPass.toCharArray()
+                    scope.launch {
+                        val (decResult, impResult) = withContext(Dispatchers.IO) {
+                            trackingRepo.importEncryptedVault(vaultRaw, chars, fileName)
+                        }
+                        chars.fill('\u0000')
+                        if (decResult is VaultDecryptResult.Success && impResult != null) {
+                            pendingVaultJson = null
+                            val ptsTotal = impResult.tracks.sumOf { it.points.size }
+                            snackbarHostState.showSnackbar(
+                                context.resources.getQuantityString(
+                                    R.plurals.settings_import_success_fmt,
+                                    impResult.tracks.size,
+                                    impResult.tracks.size,
+                                    ptsTotal,
+                                    impResult.waypoints.size,
+                                    impResult.places.size,
+                                    "AES-256-GCM VAULT"
+                                )
+                            )
+                        } else {
+                            vaultImportError = true
+                        }
+                    }
+                }) {
+                    Text(stringResource(R.string.vault_decrypt_import_btn))
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingVaultJson = null }) {
+                    Text(stringResource(R.string.action_cancel))
+                }
+            }
+        )
+    }
+
+    // Emergency Contact Dialog
+    if (showContactDialog) {
+        AlertDialog(
+            onDismissRequest = { showContactDialog = false },
+            title = { Text(stringResource(R.string.settings_sos_contact_title)) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(
+                        value = contactNameInput,
+                        onValueChange = { contactNameInput = it },
+                        label = { Text(stringResource(R.string.settings_sos_contact_name_hint)) },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    OutlinedTextField(
+                        value = contactPhoneInput,
+                        onValueChange = { contactPhoneInput = it },
+                        label = { Text(stringResource(R.string.settings_sos_contact_phone_hint)) },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    val n = contactNameInput
+                    val p = contactPhoneInput
+                    showContactDialog = false
+                    scope.launch { settingsRepo.setEmergencyContact(n, p) }
+                }) {
+                    Text(stringResource(R.string.action_save))
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showContactDialog = false }) {
+                    Text(stringResource(R.string.action_cancel))
+                }
+            }
+        )
     }
 }
 

@@ -572,5 +572,205 @@
     <string name="settings_offroute_title">Brīdinājums par novirzi no maršruta</string>
     <string name="settings_offroute_desc">Brīdina, novirzoties tālāk par %1$dm no references maršruta</string>
     <string name="settings_offroute_radius_fmt">Novirzes slieksnis: %1$d m</string>
-    <string name="settings_import_file_v2">Importēt GPX / KML / TCX / NMEA / GeoJSON / Google Timeline</string>
+    <string name="settings_import_file_v2">Importēt GPX / KML / TCX / NMEA / GeoJSON / Šifrētu seifu / Google Timeline</string>
+    <string name="settings_check_updates_loghub">Pārbaudīt atjauninājumus ar LogHub</string>
+
+    <!-- v3.0 Boost: Drošība, Glābšana, Kriptogrāfija, Šifrēts seifs un Super-Analītika -->
+    <string name="coord_mgrs">MGRS</string>
+    <string name="coord_plus_code">Plus Code</string>
+    <string name="action_close">Aizvērt</string>
+    <string name="action_lock_now">Bloķēt tagad</string>
+    <string name="option_off">Izslēgts</string>
+
+    <!-- Drošība un GNSS pret-viltošanas sargs -->
+    <string name="security_threat_secure">DROŠS</string>
+    <string name="security_threat_advisory">UZMANĪBU</string>
+    <string name="security_threat_suspicious">AIZDOMĪGS</string>
+    <string name="security_threat_compromised">KOMPROMITĒTS</string>
+    <string name="sec_flag_mock">Viltota lokācija</string>
+    <string name="sec_flag_flat_cn0">Vienāds C/N0 (viltojums)</string>
+    <string name="sec_flag_elev_inv">Horizonta signāla inversija</string>
+    <string name="sec_flag_jamming">RF slāpēšana</string>
+    <string name="sec_flag_clock">Pulksteņa novirze</string>
+    <string name="sec_flag_teleport">Teleporta lēciens</string>
+    <string name="sec_flag_single_const">Sistēmu zudums</string>
+    <string name="sec_flag_time_rev">Laika atgriešanās</string>
+
+    <!-- Kriptogrāfiskais zīmogs un integritāte -->
+    <string name="integrity_verified">APSTIPRINĀTS</string>
+    <string name="integrity_modified">MAINĪTS</string>
+    <string name="integrity_unsealed">NEAPZĪMOGOTS</string>
+    <string name="track_forensic_title">Kriptogrāfiskais zīmogs un GNSS drošība</string>
+    <string name="track_forensic_seal_fmt">SHA-256 ķēdes zīmogs: %1$s</string>
+    <string name="track_security_audit_fmt">Uzticamība %1$d/100 (%2$s) • Teleporti %3$d • Laika kļ. %4$d</string>
+    <string name="track_forensic_seal_btn">Apzīmogot</string>
+    <string name="track_forensic_export_btn">Eksportēt pierādījumu</string>
+    <string name="track_forensic_sealed_snackbar">Maršruts apzīmogots ar SHA-256: %1$s</string>
+
+    <!-- Lietotnes PIN bloķēšana -->
+    <string name="lock_screen_title">VektorLog seifs bloķēts</string>
+    <string name="lock_screen_subtitle">Ievadi PIN, lai piekļūtu lokālajiem GPS maršrutiem, kartēm un laika joslai.</string>
+    <string name="lock_screen_unlock_btn">Atbloķēt</string>
+    <string name="lock_screen_wrong_pin">Nepareizs PIN. Mēģini vēlreiz.</string>
+    <string name="lock_screen_cooldown_fmt">Pārāk daudz mēģinājumu. Gaidi %1$ds.</string>
+
+    <!-- Tiešraides drošības vairogs, kritienu detektors, Dead-Man slēdzis, SOS un barometra kalibrēšana -->
+    <string name="live_safety_shield_title">Drošības un glābšanas vairogs</string>
+    <string name="live_gnss_trust_fmt">%1$s (%2$d/100)</string>
+    <string name="live_deadman_remaining_fmt">Atskaite: atlicis %1$s</string>
+    <string name="live_deadman_overdue">ATSKAITE NOKAVĒTA — SOS AKTĪVS</string>
+    <string name="live_deadman_checkin_btn">Atskaitīties</string>
+    <string name="live_deadman_checked_in">Drošības taimeris atiestatīts</string>
+    <string name="live_sos_kit_btn">SOS glābšana</string>
+    <string name="live_morse_sos_btn">Morzes SOS</string>
+    <string name="live_crash_countdown_fmt">TRIECIENS (%1$.1fG) — SOS pēc %2$ds</string>
+    <string name="live_crash_sos_triggered">TRIECIENA TRAUKSME — ATVER SOS</string>
+    <string name="live_crash_im_ok">Viss kārtībā</string>
+    <string name="live_sos_open_btn">Atvērt SOS</string>
+    <string name="live_sos_dialog_title">Bezsaistes SAR avārijas bāka</string>
+    <string name="live_sos_mgrs_fmt">MGRS: %1$s</string>
+    <string name="live_sos_plus_fmt">Plus Code: %1$s</string>
+    <string name="live_sos_sms_btn">Sūtīt SMS</string>
+    <string name="live_sos_share_btn">Kopīgot SOS</string>
+    <string name="live_sos_copy_btn">Kopēt koordinātas un ziņojumu</string>
+    <string name="live_sos_copied">Avārijas koordinātas nokopētas</string>
+    <string name="live_morse_strobe_desc">Starptautiskais Morzes koda SOS signāls aktīvs</string>
+    <string name="live_backtrack_mag_fmt">Magnētiskais: %1$d°M (Dekl. %2$+.1f°)</string>
+    <string name="live_baro_calibrate_btn">Kalibrēt</string>
+    <string name="live_baro_cal_title">Manuālā barometra QNH kalibrēšana</string>
+    <string name="live_baro_cal_desc">Ievadi zināmo atrašanās vietas augstumu (metros), lai uzreiz pielāgotu QNH spiedienu.</string>
+    <string name="live_baro_cal_hint">Zināmais augstums (m)</string>
+    <string name="live_baro_cal_done">Barometrs nokalibrēts uz %1$d m</string>
+    <string name="live_alt_phys_fmt">Ef. O₂ %1$.1f%% • Gaiss %2$.2f kg/m³ • Virš. %3$.1f°C • %4$s</string>
+
+    <!-- Paziņojumi v3.0 -->
+    <string name="notif_gnss_security_title">GNSS drošības brīdinājums</string>
+    <string name="notif_gnss_security_body">Konstatēta iespējama GPS viltošana, mock lokācija vai slāpēšana (Uztic. %1$d/100).</string>
+    <string name="notif_crash_detected_title">Iespējams kritiens vai trieciens</string>
+    <string name="notif_crash_detected_body">Konstatēts %1$.1fG trieciens un nekustīgums. Spied, lai atceltu %2$ds laikā.</string>
+    <string name="notif_crash_sos_title">Trieciena SOS aktivizēts</string>
+    <string name="notif_crash_sos_body">Atver VektorLog, lai nosūtītu avārijas koordinātas vai atceltu trauksmi.</string>
+    <string name="notif_deadman_overdue_title">Drošības atskaite nokavēta</string>
+    <string name="notif_deadman_overdue_body">Beidzās Dead-Man Switch laiks. Atver VektorLog, lai atskaitītos vai sūtītu SOS.</string>
+
+    <!-- Hipoksijas un triecienu jutības nosaukumi -->
+    <string name="hypoxia_sea_level">Jūras līmenis</string>
+    <string name="hypoxia_moderate">Vidējs augstums</string>
+    <string name="hypoxia_high">Liels augstums (AMS risks)</string>
+    <string name="hypoxia_very_high">Ļoti liels augstums</string>
+    <string name="hypoxia_extreme">Ekstrēma hipoksija</string>
+    <string name="crash_sens_low">Zema (4.2G)</string>
+    <string name="crash_sens_balanced">Sabalansēta (3.2G)</string>
+    <string name="crash_sens_high">Augsta (2.5G)</string>
+
+    <!-- Maršruta detaļu v3.0 Super-Analītika -->
+    <string name="track_reversed_name_fmt">%1$s (Pretējais)</string>
+    <string name="track_toolkit_reverse_ghost">Izveidot atpakaļceļa maršrutu (Ēna)</string>
+    <string name="track_snackbar_reversed_ghost">Atpakaļceļa maršruts izveidots un iestatīts kā ēnas maršruts</string>
+    <string name="track_compare_title_fmt">Salīdzinājums ar %1$s</string>
+    <string name="track_compare_meta_fmt">Maks. priekšā %1$ds • Aiz %2$ds • Lab. kāpums @%3$d%% • Zudums @%4$d%%</string>
+    <string name="track_power_title">Mehāniskās jaudas fizika</string>
+    <string name="track_power_avg">Vid. jauda</string>
+    <string name="track_power_np">Norm. (NP)</string>
+    <string name="track_power_work">Darbs</string>
+    <string name="track_power_vi">VI</string>
+    <string name="track_power_peaks_fmt">Pīķi: 5s %1$dW • 1m %2$dW • 5m %3$dW</string>
+    <string name="track_power_chart_label">Aprēķinātie vati (W)</string>
+    <string name="track_cs_title">Kritiskais ātrums un anaerobā baterija</string>
+    <string name="track_cs_min_batt_fmt">Min. rezerve %1$d%%</string>
+    <string name="track_cs_speed">Krit. ātrums</string>
+    <string name="track_cs_pace">CS temps</string>
+    <string name="track_cs_matches">Uzrāvieni</string>
+    <string name="track_vdot_title">VDOT un sacensību prognoze</string>
+    <string name="track_vdot_paces_fmt">Viegls %1$s • Slieksnis %2$s • Intervāli %3$s</string>
+    <string name="track_geom_title">Maršruta ģeometrija un vēju roze</string>
+    <string name="track_geom_metrics_fmt">Taisnums %1$.2f • Līkumainība %2$.2f× • Fraktālis D %3$.2f</string>
+    <string name="track_geom_turns_fmt">Serpentīni %1$d • Kop. pagriez. %2$d° • Dom. %3$s</string>
+    <string name="track_stops_title">Apstāšanās un sastrēgumu analīze</string>
+    <string name="track_stops_eff_fmt">Efektivitāte %1$d%%</string>
+    <string name="track_stops_breakdown_fmt">Braukš. %1$s • Lēni %2$s • Stāvēš. %3$s</string>
+    <string name="track_stops_meta_fmt">Pieturas: %1$d (%2$.1f/km) • Garākā %3$s</string>
+    <string name="track_stop_hotspot_fmt">Kavēšanās punkts #%1$d @ %2$s (spied, lai pārietu)</string>
+    <string name="track_altitude_phys_title">Augstkalnu fizioloģija</string>
+    <string name="track_altitude_phys_fmt">Ef. O₂ %1$.1f%% • Apr. SpO₂ %2$d%% • Virš. %3$.1f°C • VO₂ -%4$.1f%%</string>
+
+    <!-- Statistika v3.0 Drošības audits un Karjeras VDOT -->
+    <string name="insights_security_audit_title">Drošības un privātuma audits</string>
+    <string name="insights_security_score_fmt">Klase %1$s (%2$d/100)</string>
+    <string name="audit_chk_privacy_zones">Izveidotas Privātuma zonas (Mājas/Darbs)</string>
+    <string name="audit_chk_export_redaction">Eksportējot automātiski dzēst privātās zonas</string>
+    <string name="audit_chk_pin_lock">Ieslēgta PBKDF2 PIN bloķēšana</string>
+    <string name="audit_chk_screen_shield">Ieslēgta ekrānuzņēmumu aizsardzība (FLAG_SECURE)</string>
+    <string name="audit_chk_offline_map">Pilnībā bezsaistes karte (0 tīkla pieprasījumu)</string>
+    <string name="audit_chk_spoof_sentinel">Ieslēgts GNSS pret-viltošanas sargs</string>
+    <string name="audit_chk_export_obf">Ieslēgta eksporta galapunktu vai DP maskēšana</string>
+    <string name="insights_vdot_title">Karjeras VDOT un sacensību prognoze</string>
+
+    <!-- Iestatījumi v3.0 Drošība, Privātums, Glābšana, Šifrēts seifs un Krātuves veselība -->
+    <string name="settings_section_security">Drošība, PIN bloķēšana un privātuma vairogs</string>
+    <string name="settings_spoof_sentinel_title">GNSS pret-viltošanas un slāpēšanas sargs</string>
+    <string name="settings_spoof_sentinel_desc">Tiešraidē atklāj viltotas lokācijas, vienādu C/N0, pulksteņa nobīdi un RF slāpēšanu</string>
+    <string name="settings_screen_secure_title">Ekrānuzņēmumu aizsardzība (FLAG_SECURE)</string>
+    <string name="settings_screen_secure_desc">Bloķē ekrānuzņēmumus, ekrāna ierakstu un priekšskatījumu lietotņu pārslēgā</string>
+    <string name="settings_pin_setup_btn">Iestatīt PIN bloķēšanu</string>
+    <string name="settings_pin_change_btn">Mainīt PIN</string>
+    <string name="settings_pin_disable_btn">Atspējot PIN</string>
+    <string name="settings_pin_timeout_label">Automātiskā bloķēšana fonā</string>
+    <string name="settings_timeout_immediate">Uzreiz</string>
+    <string name="settings_pin_dialog_title">Iestatīt seifa PIN</string>
+    <string name="settings_pin_dialog_desc">4–8 cipari, glabāti kā sālīts PBKDF2-SHA256 jaucējkods (nekad atklātā tekstā).</string>
+    <string name="settings_pin_new_hint">Ievadi PIN (4–8 cipari)</string>
+    <string name="settings_pin_confirm_hint">Apstiprini PIN</string>
+    <string name="settings_pin_mismatch">PIN jābūt 4–8 cipariem un abiem laukiem jāsakrīt</string>
+    <string name="settings_pin_enabled_snackbar">PIN seifa bloķēšana ieslēgta</string>
+    <string name="settings_pin_disabled_snackbar">PIN seifa bloķēšana atspējota</string>
+    <string name="settings_endpoint_trim_label">Eksporta starta/finiša privātuma apgriešana</string>
+    <string name="settings_geo_indist_label">Eksporta diferenciālais privātums (Planar Laplace)</string>
+    <string name="settings_strip_ts_title">Anonimizēt eksporta laika zīmogus</string>
+    <string name="settings_strip_ts_desc">Pārceļ datumus uz 2000. g. 1. janvāri, saglabājot ilgumus un ātrumus</string>
+
+    <string name="settings_section_safety">Ārpustelpu drošība un sportista profils</string>
+    <string name="settings_crash_detect_title">Kritiena un trieciena detektors</string>
+    <string name="settings_crash_detect_desc">Izmanto akselerometra trieciena + nekustīguma analīzi ieraksta laikā</string>
+    <string name="settings_deadman_label">Drošības atskaites taimeris (Dead-Man Switch)</string>
+    <string name="settings_sos_contact_add_btn">Iestatīt SOS ārkārtas kontaktu</string>
+    <string name="settings_sos_contact_set_fmt">SOS kontakts: %1$s (%2$s)</string>
+    <string name="settings_sos_contact_title">SOS ārkārtas kontakts</string>
+    <string name="settings_sos_contact_name_hint">Kontakta vārds</string>
+    <string name="settings_sos_contact_phone_hint">Tālruņa numurs (bezsaistes SMS)</string>
+    <string name="settings_user_weight_fmt">Ķermeņa masa: %1$d kg (jaudai un kcal)</string>
+
+    <string name="settings_export_encrypted_vault">Eksportēt AES-256-GCM šifrētu seifu (.vlvault)</string>
+    <string name="vault_export_dialog_title">Izveidot šifrētu rezerves seifu</string>
+    <string name="vault_export_dialog_desc">Saspiež un šifrē visus maršrutus, punktus un vietas ar PBKDF2-SHA256 + AES-256-GCM.</string>
+    <string name="vault_passphrase_hint">Parole (min. 6 simboli)</string>
+    <string name="vault_passphrase_confirm_hint">Apstiprini paroli</string>
+    <string name="vault_passphrase_error">Parolēm jāsakrīt (min. 6 simboli)</string>
+    <string name="vault_strength_fmt">Paroles drošība: %1$s</string>
+    <string name="vault_pass_weak">Vāja</string>
+    <string name="vault_pass_fair">Vidēja</string>
+    <string name="vault_pass_strong">Spēcīga</string>
+    <string name="vault_encrypt_export_btn">Šifrēt un eksportēt</string>
+    <string name="vault_import_dialog_title">Atšifrēt rezerves seifu</string>
+    <string name="vault_import_dialog_desc">Ievadi paroli, lai atšifrētu un importētu %1$s.</string>
+    <string name="vault_decrypt_import_btn">Atšifrēt un importēt</string>
+    <string name="vault_decrypt_failed">Nepareiza parole vai bojāts šifrētais fails</string>
+
+    <plurals name="settings_storage_health_fmt">
+        <item quantity="zero">Krātuves veselība: %1$d maršrutu • %2$d pkt • ~%3$d KB • %4$d/100</item>
+        <item quantity="one">Krātuves veselība: %1$d maršruts • %2$d pkt • ~%3$d KB • %4$d/100</item>
+        <item quantity="other">Krātuves veselība: %1$d maršruti • %2$d pkt • ~%3$d KB • %4$d/100</item>
+    </plurals>
+    <string name="settings_clean_empty_btn">Dzēst tukšos (%1$d)</string>
+    <string name="settings_clean_dups_btn">Dzēst dublikātus (%1$d)</string>
+    <plurals name="settings_cleaned_empty_fmt">
+        <item quantity="zero">Dzēsti %1$d tukši maršruti</item>
+        <item quantity="one">Dzēsts %1$d tukšs maršruts</item>
+        <item quantity="other">Dzēsti %1$d tukši maršruti</item>
+    </plurals>
+    <plurals name="settings_cleaned_dups_fmt">
+        <item quantity="zero">Dzēsti %1$d dublikāti</item>
+        <item quantity="one">Dzēsts %1$d dublikāts</item>
+        <item quantity="other">Dzēsti %1$d dublikāti</item>
+    </plurals>
 </resources>

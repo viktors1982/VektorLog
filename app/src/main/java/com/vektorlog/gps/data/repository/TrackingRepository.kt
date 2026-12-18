@@ -21,15 +21,25 @@ import com.vektorlog.gps.data.model.TrackingState
 import com.vektorlog.gps.data.model.TransportMode
 import com.vektorlog.gps.data.model.WaypointCategory
 import com.vektorlog.gps.data.prefs.SettingsRepository
+import com.vektorlog.gps.domain.CrashAlertState
+import com.vektorlog.gps.domain.DeadManSwitchState
+import com.vektorlog.gps.domain.EncryptedVaultEngine
 import com.vektorlog.gps.domain.ExportPayload
 import com.vektorlog.gps.domain.GhostRouteStatus
 import com.vektorlog.gps.domain.GnssGeometryEngine
 import com.vektorlog.gps.domain.ImportResult
+import com.vektorlog.gps.domain.IntegrityVerificationResult
+import com.vektorlog.gps.domain.LiveGnssSecurityStatus
+import com.vektorlog.gps.domain.PrivacyExportOptions
+import com.vektorlog.gps.domain.StorageHealthEngine
 import com.vektorlog.gps.domain.StreamImportSummary
 import com.vektorlog.gps.domain.TrackEditorEngine
 import com.vektorlog.gps.domain.TrackExporter
 import com.vektorlog.gps.domain.TrackImporter
+import com.vektorlog.gps.domain.TrackIntegrityEngine
+import com.vektorlog.gps.domain.TrackIntegrityProof
 import com.vektorlog.gps.domain.TrackSmoothingEngine
+import com.vektorlog.gps.domain.VaultDecryptResult
 import com.vektorlog.gps.util.AppLocaleManager
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -77,6 +87,15 @@ class TrackingRepository(
 
     private val _ghostRouteStatus = MutableStateFlow<GhostRouteStatus?>(null)
     val ghostRouteStatus: StateFlow<GhostRouteStatus?> = _ghostRouteStatus.asStateFlow()
+
+    private val _gnssSecurityStatus = MutableStateFlow(LiveGnssSecurityStatus())
+    val gnssSecurityStatus: StateFlow<LiveGnssSecurityStatus> = _gnssSecurityStatus.asStateFlow()
+
+    private val _crashAlertState = MutableStateFlow(CrashAlertState())
+    val crashAlertState: StateFlow<CrashAlertState> = _crashAlertState.asStateFlow()
+
+    private val _deadManSwitchState = MutableStateFlow(DeadManSwitchState())
+    val deadManSwitchState: StateFlow<DeadManSwitchState> = _deadManSwitchState.asStateFlow()
 
     fun getActiveGhostSnapshot(): Pair<TrackEntity, List<TrackPointEntity>>? = activeGhostSnapshot
 
@@ -152,6 +171,18 @@ class TrackingRepository(
         _ghostRouteStatus.value = status
     }
 
+    fun updateGnssSecurityStatus(status: LiveGnssSecurityStatus) {
+        _gnssSecurityStatus.value = status
+    }
+
+    fun updateCrashAlertState(state: CrashAlertState) {
+        _crashAlertState.value = state
+    }
+
+    fun updateDeadManSwitchState(state: DeadManSwitchState) {
+        _deadManSwitchState.value = state
+    }
+
     suspend fun startNewTrack(
         profileName: String,
         batteryPercent: Int,
@@ -214,6 +245,10 @@ class TrackingRepository(
             )
         }
         trackDao.updateTrack(finalized)
+        if (points.isNotEmpty()) {
+            val proof = TrackIntegrityEngine.computeProof(finalized, points)
+            settingsRepository.saveTrackIntegritySeal(finalized.id, proof.sealFingerprintHex)
+        }
         _activeTrackPoints.value = emptyList()
         settingsRepository.setTrackingInterrupted(false, -1L)
         return finalized
@@ -251,6 +286,7 @@ class TrackingRepository(
 
     suspend fun deleteTrack(trackId: Long) {
         trackDao.deleteTrackById(trackId)
+        settingsRepository.removeTrackIntegritySeal(trackId)
         if (_ghostTrack.value?.id == trackId) {
             setActiveGhostSnapshot(null, emptyList())
             settingsRepository.setActiveGhostTrackId(-1L)
@@ -506,21 +542,123 @@ class TrackingRepository(
         }
     }
 
+    suspend fun createReversedTrack(trackId: Long, setAsGhost: Boolean = false): Long? {
+        val original = trackDao.getTrackById(trackId) ?: return null
+        val points = trackDao.getPointsForTrack(trackId)
+        if (points.size < 2) return null
+        val revTitle = l10nContext().getString(R.string.track_reversed_name_fmt, original.name)
+        var newId: Long? = null
+        database.withTransaction {
+            val base = TrackEntity(
+                name = revTitle,
+                notes = original.notes,
+                tags = original.tags,
+                startedAtMs = points.first().timestampMs,
+                isActive = false,
+                transportMode = original.transportMode,
+                profileName = "REVERSED"
+            )
+            val id = trackDao.insertTrack(base)
+            val revPoints = TrackEditorEngine.reverseTrackPoints(points, id)
+            trackDao.insertPoints(revPoints)
+            val updated = TrackEditorEngine.recomputeTrackMetadata(
+                base = base.copy(id = id),
+                points = revPoints,
+                preserveManualMode = true
+            )
+            trackDao.updateTrack(updated)
+            newId = id
+        }
+        val createdId = newId
+        if (createdId != null) {
+            sealTrackIntegrity(createdId)
+            if (setAsGhost) {
+                loadGhostTrack(createdId)
+            }
+        }
+        return createdId
+    }
+
+    suspend fun sealTrackIntegrity(trackId: Long): TrackIntegrityProof? {
+        val track = trackDao.getTrackById(trackId) ?: return null
+        val points = trackDao.getPointsForTrack(trackId)
+        val proof = TrackIntegrityEngine.computeProof(track, points)
+        settingsRepository.saveTrackIntegritySeal(trackId, proof.sealFingerprintHex)
+        return proof
+    }
+
+    suspend fun verifyTrackIntegrity(trackId: Long): IntegrityVerificationResult? {
+        val track = trackDao.getTrackById(trackId) ?: return null
+        val points = trackDao.getPointsForTrack(trackId)
+        val expectedSeal = settingsRepository.getTrackIntegritySeal(trackId)
+        return TrackIntegrityEngine.verifyAgainstSeal(track, points, expectedSeal)
+    }
+
+    suspend fun exportForensicProof(trackId: Long, redactPrivacyZones: Boolean): ExportPayload? {
+        val track = trackDao.getTrackById(trackId) ?: return null
+        val points = trackDao.getPointsForTrack(trackId)
+        val places = if (redactPrivacyZones) savedPlaceDao.getPrivacyZones() else emptyList()
+        return TrackIntegrityEngine.exportForensicProofJson(track, points, places, redactPrivacyZones)
+    }
+
+    suspend fun exportEncryptedVault(passphrase: CharArray): ExportPayload {
+        val plainBackup = exportFullBackup()
+        return EncryptedVaultEngine.encryptBackup(plainBackup.content, passphrase)
+    }
+
+    suspend fun importEncryptedVault(
+        vaultJson: String,
+        passphrase: CharArray,
+        fallbackName: String
+    ): Pair<VaultDecryptResult, ImportResult?> {
+        val decrypted = EncryptedVaultEngine.decryptBackup(vaultJson, passphrase)
+        return if (decrypted is VaultDecryptResult.Success) {
+            val imported = importContent(decrypted.plaintextJson, fallbackName)
+            decrypted to imported
+        } else {
+            decrypted to null
+        }
+    }
+
+    suspend fun cleanEmptyTracks(): Int {
+        val report = StorageHealthEngine.analyze(trackDao.getAllTracks())
+        for (id in report.emptyOrCorruptTrackIds) {
+            deleteTrack(id)
+        }
+        return report.emptyOrCorruptTrackIds.size
+    }
+
+    suspend fun removeDuplicateTracks(): Int {
+        val report = StorageHealthEngine.analyze(trackDao.getAllTracks())
+        for (id in report.duplicateTrackIds) {
+            deleteTrack(id)
+        }
+        return report.duplicateTrackIds.size
+    }
+
     // Export helpers
-    suspend fun exportTrack(trackId: Long, format: String, redactPrivacyZones: Boolean): ExportPayload? {
+    suspend fun exportTrack(
+        trackId: Long,
+        format: String,
+        redactPrivacyZones: Boolean,
+        privacyOptions: PrivacyExportOptions? = null
+    ): ExportPayload? {
         val track = trackDao.getTrackById(trackId) ?: return null
         val points = trackDao.getPointsForTrack(trackId)
         val waypoints = waypointDao.getWaypointsForTrack(trackId)
-        val places = if (redactPrivacyZones) savedPlaceDao.getPrivacyZones() else emptyList()
+        val effectiveOpts = privacyOptions ?: settingsRepository.getCurrentSettings().privacyExportOptions()
+            .copy(redactPrivacyZones = redactPrivacyZones)
+        val places = if (effectiveOpts.redactPrivacyZones) savedPlaceDao.getPrivacyZones() else emptyList()
         return when (format.uppercase(Locale.ROOT)) {
-            "GPX" -> TrackExporter.exportGpx(track, points, waypoints, places, redactPrivacyZones)
-            "KML" -> TrackExporter.exportKml(track, points, waypoints, places, redactPrivacyZones)
-            "GEOJSON" -> TrackExporter.exportGeoJson(track, points, waypoints, places, redactPrivacyZones)
-            "CSV" -> TrackExporter.exportCsv(track, points, places, redactPrivacyZones)
-            "TCX" -> TrackExporter.exportTcx(track, points, places, redactPrivacyZones)
-            "NMEA" -> TrackExporter.exportNmea0183(track, points, places, redactPrivacyZones)
-            "REPORT" -> TrackExporter.exportAnalyticsReport(track, points, places, redactPrivacyZones)
-            else -> TrackExporter.exportGpx(track, points, waypoints, places, redactPrivacyZones)
+            "GPX" -> TrackExporter.exportGpx(track, points, waypoints, places, effectiveOpts.redactPrivacyZones, effectiveOpts)
+            "KML" -> TrackExporter.exportKml(track, points, waypoints, places, effectiveOpts.redactPrivacyZones, effectiveOpts)
+            "GEOJSON" -> TrackExporter.exportGeoJson(track, points, waypoints, places, effectiveOpts.redactPrivacyZones, effectiveOpts)
+            "CSV" -> TrackExporter.exportCsv(track, points, places, effectiveOpts.redactPrivacyZones, effectiveOpts)
+            "TCX" -> TrackExporter.exportTcx(track, points, places, effectiveOpts.redactPrivacyZones, effectiveOpts)
+            "NMEA" -> TrackExporter.exportNmea0183(track, points, places, effectiveOpts.redactPrivacyZones, effectiveOpts)
+            "REPORT" -> TrackExporter.exportAnalyticsReport(track, points, places, effectiveOpts.redactPrivacyZones)
+            "PROOF" -> TrackIntegrityEngine.exportForensicProofJson(track, points, places, effectiveOpts.redactPrivacyZones)
+            else -> TrackExporter.exportGpx(track, points, waypoints, places, effectiveOpts.redactPrivacyZones, effectiveOpts)
         }
     }
 

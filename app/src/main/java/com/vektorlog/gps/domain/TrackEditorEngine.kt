@@ -133,6 +133,44 @@ object TrackEditorEngine {
     }
 
     /**
+     * Reverses a track's geographic traversal order (Finish -> Start) while reconstructing
+     * strictly monotonic chronological timestamps and flipped bearings/grades so the reversed
+     * copy works immediately as a return/out-and-back Ghost Reference Route.
+     */
+    fun reverseTrackPoints(
+        points: List<TrackPointEntity>,
+        targetTrackId: Long
+    ): List<TrackPointEntity> {
+        if (points.size < 2) return points.map { it.copy(id = 0L, trackId = targetTrackId) }
+        val sorted = points.sortedBy { it.timestampMs }
+        val startTs = sorted.first().timestampMs
+        val reversed = sorted.asReversed()
+        val out = ArrayList<TrackPointEntity>(reversed.size)
+        var cursorTs = startTs
+
+        for (i in reversed.indices) {
+            val src = reversed[i]
+            if (i > 0) {
+                val origPrev = sorted[sorted.size - i]
+                val origCur = sorted[sorted.size - 1 - i]
+                val stepMs = (origPrev.timestampMs - origCur.timestampMs).coerceIn(1_000L, 120_000L)
+                cursorTs += stepMs
+            }
+            val flippedBearing = ((src.bearingDeg + 180f) % 360f + 360f) % 360f
+            out.add(
+                src.copy(
+                    id = 0L,
+                    trackId = targetTrackId,
+                    timestampMs = cursorTs,
+                    bearingDeg = flippedBearing,
+                    gradePercent = -src.gradePercent
+                )
+            )
+        }
+        return out
+    }
+
+    /**
      * Merges points from multiple tracks into a single chronological stream assigned to targetTrackId.
      */
     fun mergePoints(

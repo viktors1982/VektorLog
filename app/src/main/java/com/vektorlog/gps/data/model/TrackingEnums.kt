@@ -100,7 +100,9 @@ enum class UnitSystem {
 enum class CoordinateFormat {
     DECIMAL_DEGREES,
     DMS,
-    DDM
+    DDM,
+    MGRS,
+    PLUS_CODE
 }
 
 enum class AppThemeMode {

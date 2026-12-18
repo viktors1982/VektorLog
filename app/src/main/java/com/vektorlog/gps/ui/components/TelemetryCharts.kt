@@ -28,6 +28,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.vektorlog.gps.R
 import com.vektorlog.gps.domain.CalendarHeatmapDay
+import com.vektorlog.gps.domain.ComparisonStationDelta
 import com.vektorlog.gps.domain.DailyDistanceBar
 import com.vektorlog.gps.domain.DailyLoadPoint
 import com.vektorlog.gps.domain.FrictionSampleG
@@ -37,7 +38,11 @@ import com.vektorlog.gps.ui.theme.VektorColors
 import com.vektorlog.gps.util.FormatUtils
 import java.time.format.TextStyle
 import java.util.Locale
+import kotlin.math.PI
+import kotlin.math.abs
+import kotlin.math.cos
 import kotlin.math.min
+import kotlin.math.sin
 import kotlin.math.sqrt
 
 @Composable
@@ -392,6 +397,139 @@ fun HourlyActivityHistogram(
             listOf("00h", "06h", "12h", "18h", "23h").forEach { lbl ->
                 Text(lbl, fontSize = 9.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
+        }
+    }
+}
+
+/**
+ * Skiba D'_bal Anaerobic Reserve Battery Curve (0-100%) with 20% red exhaustion threshold line.
+ */
+@Composable
+fun AnaerobicBatteryChart(
+    reserveCurvePct: List<Float>,
+    modifier: Modifier = Modifier
+) {
+    Canvas(
+        modifier = modifier
+            .fillMaxWidth()
+            .height(84.dp)
+    ) {
+        if (reserveCurvePct.size < 2) return@Canvas
+        val dx = size.width / (reserveCurvePct.size - 1).toFloat()
+        val redLineY = size.height * 0.80f // 20% remaining
+        drawLine(
+            color = VektorColors.Coral.copy(alpha = 0.45f),
+            start = Offset(0f, redLineY),
+            end = Offset(size.width, redLineY),
+            strokeWidth = 1.5f
+        )
+
+        val path = Path()
+        val fill = Path()
+        reserveCurvePct.forEachIndexed { idx, pct ->
+            val x = idx * dx
+            val norm = (pct / 100f).coerceIn(0f, 1f)
+            val y = size.height - norm * (size.height - 8f) - 4f
+            if (idx == 0) {
+                path.moveTo(x, y)
+                fill.moveTo(x, size.height)
+                fill.lineTo(x, y)
+            } else {
+                path.lineTo(x, y)
+                fill.lineTo(x, y)
+            }
+        }
+        fill.lineTo(size.width, size.height)
+        fill.close()
+
+        val minV = reserveCurvePct.minOrNull() ?: 100f
+        val lineCol = when {
+            minV <= 20f -> VektorColors.Coral
+            minV <= 50f -> VektorColors.Amber
+            else -> VektorColors.Emerald
+        }
+        drawPath(
+            path = fill,
+            brush = Brush.verticalGradient(listOf(lineCol.copy(alpha = 0.25f), Color.Transparent))
+        )
+        drawPath(path = path, color = lineCol, style = Stroke(width = 2.8f, cap = StrokeCap.Round))
+    }
+}
+
+/**
+ * 8-Sector Polar Compass Wind-Rose Radar plotting directional travel distance distribution.
+ */
+@Composable
+fun CompassWindRoseChart(
+    sectors: List<Float>,
+    modifier: Modifier = Modifier
+) {
+    Canvas(modifier = modifier.size(124.dp)) {
+        if (sectors.size < 8) return@Canvas
+        val r = min(size.width, size.height) / 2f - 8f
+        val c = Offset(size.width / 2f, size.height / 2f)
+        val gridCol = VektorColors.Cyan.copy(alpha = 0.22f)
+        drawCircle(gridCol, radius = r, center = c, style = Stroke(1.2f))
+        drawCircle(gridCol, radius = r * 0.5f, center = c, style = Stroke(1f))
+        drawLine(gridCol, Offset(c.x - r, c.y), Offset(c.x + r, c.y), 1f)
+        drawLine(gridCol, Offset(c.x, c.y - r), Offset(c.x, c.y + r), 1f)
+
+        val maxShare = (sectors.maxOrNull() ?: 0f).coerceAtLeast(0.05f)
+        val poly = Path()
+        for (i in 0 until 8) {
+            val angleRad = (i * 45.0 - 90.0) * PI / 180.0 // 0=North at top
+            val mag = (sectors[i] / maxShare).coerceIn(0.08f, 1f) * r
+            val px = c.x + (cos(angleRad) * mag).toFloat()
+            val py = c.y + (sin(angleRad) * mag).toFloat()
+            if (i == 0) poly.moveTo(px, py) else poly.lineTo(px, py)
+        }
+        poly.close()
+        drawPath(poly, color = VektorColors.Cyan.copy(alpha = 0.26f))
+        drawPath(poly, color = VektorColors.Cyan, style = Stroke(width = 2.4f))
+    }
+}
+
+/**
+ * Distance-Aligned Route Comparison Time-Delta Chart:
+ * Above zero line (emerald) = current effort is AHEAD (faster) than reference PR;
+ * Below zero line (coral) = BEHIND (slower).
+ */
+@Composable
+fun RouteComparisonDeltaChart(
+    stations: List<ComparisonStationDelta>,
+    modifier: Modifier = Modifier
+) {
+    Canvas(
+        modifier = modifier
+            .fillMaxWidth()
+            .height(82.dp)
+    ) {
+        if (stations.size < 2) return@Canvas
+        val midY = size.height / 2f
+        drawLine(
+            color = Color(0xFF334155),
+            start = Offset(0f, midY),
+            end = Offset(size.width, midY),
+            strokeWidth = 1.5f
+        )
+        val maxAbs = stations.maxOf { abs(it.cumulativeTimeDeltaSec) }.coerceAtLeast(5f)
+        val dx = size.width / (stations.size - 1).toFloat()
+        val halfH = (size.height / 2f) - 6f
+
+        for (i in 1 until stations.size) {
+            val prev = stations[i - 1]
+            val cur = stations[i]
+            // Negate so negative time delta (ahead/faster) plots UPWARD in emerald
+            val y1 = midY + (prev.cumulativeTimeDeltaSec / maxAbs).coerceIn(-1f, 1f) * halfH
+            val y2 = midY + (cur.cumulativeTimeDeltaSec / maxAbs).coerceIn(-1f, 1f) * halfH
+            val segColor = if (cur.cumulativeTimeDeltaSec <= 0f) VektorColors.Emerald else VektorColors.Coral
+            drawLine(
+                color = segColor,
+                start = Offset((i - 1) * dx, y1),
+                end = Offset(i * dx, y2),
+                strokeWidth = 3f,
+                cap = StrokeCap.Round
+            )
         }
     }
 }

@@ -16,10 +16,12 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.DirectionsRun
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.BatteryChargingFull
 import androidx.compose.material.icons.filled.CalendarMonth
+import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Eco
 import androidx.compose.material.icons.filled.EmojiEvents
@@ -27,6 +29,8 @@ import androidx.compose.material.icons.filled.Explore
 import androidx.compose.material.icons.filled.FitnessCenter
 import androidx.compose.material.icons.filled.GridView
 import androidx.compose.material.icons.filled.Place
+import androidx.compose.material.icons.filled.RadioButtonUnchecked
+import androidx.compose.material.icons.filled.Security
 import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Card
@@ -73,6 +77,8 @@ import com.vektorlog.gps.domain.ExplorerTileSummary
 import com.vektorlog.gps.domain.FogOfWarEngine
 import com.vektorlog.gps.domain.FogOfWarStats
 import com.vektorlog.gps.domain.GeoMath
+import com.vektorlog.gps.domain.PrivacySecurityAuditEngine
+import com.vektorlog.gps.domain.RacePredictorEngine
 import com.vektorlog.gps.domain.SpatialDiscoveryEngine
 import com.vektorlog.gps.domain.TemporalPatternEngine
 import com.vektorlog.gps.domain.TrackAnalyticsEngine
@@ -113,6 +119,8 @@ fun InsightsScreen(
     val temporal = remember(tracks) { TemporalPatternEngine.analyze(tracks) }
     val carbon = remember(tracks) { CarbonMobilityEngine.summarizeLifetime(tracks) }
     val batteryBenchmarks = remember(tracks) { BatteryEfficiencyEngine.benchmarkProfiles(tracks) }
+    val securityAudit = remember(settings, places) { PrivacySecurityAuditEngine.audit(settings, places) }
+    val careerRacePred = remember(tracks) { RacePredictorEngine.analyzeCareer(tracks) }
 
     val fog by produceState(
         initialValue = FogOfWarStats(FogOfWarEngine.DEFAULT_GRID_ZOOM, emptyList(), 0, 0.0, 1, 0f, "Scout"),
@@ -173,6 +181,112 @@ fun InsightsScreen(
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                         InsightStat(stringResource(R.string.insights_current_streak), stringResource(R.string.days_short_fmt, lifetime.currentStreakDays))
                         InsightStat(stringResource(R.string.insights_best_streak), stringResource(R.string.days_short_fmt, lifetime.longestStreakDays))
+                    }
+                }
+            }
+        }
+
+        // Security & Privacy Hardening Posture Audit Card (7-Point Score)
+        item {
+            val scoreColor = when {
+                securityAudit.score >= 80 -> VektorColors.Emerald
+                securityAudit.score >= 55 -> VektorColors.Amber
+                else -> VektorColors.Coral
+            }
+            Card(
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
+                border = BorderStroke(1.dp, scoreColor.copy(alpha = 0.55f)),
+                shape = RoundedCornerShape(18.dp)
+            ) {
+                Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Icon(Icons.Default.Security, contentDescription = null, tint = scoreColor)
+                            Spacer(Modifier.width(8.dp))
+                            Text(stringResource(R.string.insights_security_audit_title), fontWeight = FontWeight.Bold)
+                        }
+                        Text(
+                            text = stringResource(
+                                R.string.insights_security_score_fmt,
+                                securityAudit.grade,
+                                securityAudit.score
+                            ),
+                            fontWeight = FontWeight.Black,
+                            color = scoreColor
+                        )
+                    }
+                    LinearProgressIndicator(
+                        progress = { (securityAudit.score / 100f).coerceIn(0f, 1f) },
+                        modifier = Modifier.fillMaxWidth(),
+                        color = scoreColor
+                    )
+                    securityAudit.checks.forEach { chk ->
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Icon(
+                                imageVector = if (chk.passed) Icons.Default.CheckCircle else Icons.Default.RadioButtonUnchecked,
+                                contentDescription = null,
+                                tint = if (chk.passed) VektorColors.Emerald else MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            Text(
+                                text = stringResource(chk.id.labelRes()),
+                                fontSize = 12.sp,
+                                color = if (chk.passed) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        // Career Running VDOT & Race Predictor Card
+        if (careerRacePred.isValid) {
+            item {
+                Card(
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
+                    border = BorderStroke(1.dp, VektorColors.Cyan.copy(alpha = 0.5f)),
+                    shape = RoundedCornerShape(18.dp)
+                ) {
+                    Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Icon(Icons.AutoMirrored.Filled.DirectionsRun, contentDescription = null, tint = VektorColors.Cyan)
+                                Spacer(Modifier.width(8.dp))
+                                Text(stringResource(R.string.insights_vdot_title), fontWeight = FontWeight.Bold)
+                            }
+                            Text(
+                                text = String.format(Locale.US, "VDOT %.1f", careerRacePred.altitudeAdjustedVdot),
+                                fontWeight = FontWeight.Black,
+                                fontSize = 17.sp,
+                                color = VektorColors.Cyan
+                            )
+                        }
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                            careerRacePred.predictions.forEach { pred ->
+                                InsightStat(pred.label, FormatUtils.formatDuration(pred.predictedTimeMs))
+                            }
+                        }
+                        Text(
+                            text = stringResource(
+                                R.string.track_vdot_paces_fmt,
+                                FormatUtils.formatPace(careerRacePred.trainingPaces.easySpeedMps, settings.unitSystem),
+                                FormatUtils.formatPace(careerRacePred.trainingPaces.thresholdSpeedMps, settings.unitSystem),
+                                FormatUtils.formatPace(careerRacePred.trainingPaces.intervalSpeedMps, settings.unitSystem)
+                            ),
+                            fontSize = 11.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
                     }
                 }
             }

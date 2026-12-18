@@ -113,3 +113,50 @@ To push VektorLog beyond standard GPS loggers into top-tier analytical parity wi
 | 44 | Universal Pro Telemetry Formats: Garmin TCX + NMEA 0183 ($GPRMC/$GPGGA) + Markdown Analytics Report (with Privacy Redaction & Round-Trip Import) | `TrackExporter`, `TrackImporter`, `TrackDetailScreen`, `SettingsScreen` | Yes |
 | 45 | 90-Day GitHub-Style Consistency Calendar Heatmap & 24h Circadian Mobility Rhythm | `TemporalPatternEngine`, `ActivityCalendarHeatmap`, `HourlyActivityHistogram`, `InsightsScreen` | Yes |
 | 46 | Live Battery Runtime Forecasting & Historical Per-Profile Efficiency Benchmarks | `BatteryEfficiencyEngine`, `LiveScreen`, `InsightsScreen` | Yes |
+
+---
+
+## 6. v3.0 "/boost" Deep Research: Top-Tier Security, Safety, Cryptography & Scientific Analytics (18 Additional Features)
+
+To elevate VektorLog into an uncompromising local-first **Security, Safety & Scientific Telemetry Suite**, additional research was conducted across `r/privacy`, `r/selfhosted`, `r/androidapps`, `r/hiking`, `r/trailrunning`, `r/running`, `r/cycling`, open-source projects (`OwnTracks`, `OsmAnd`, `Dawarich`, `Traccar`, `GPSLogger`, `GNSSAlarm`), competitor ecosystems (`Garmin inReach/Connect`, `Strava`, `CalTopo`, `Gaia GPS`, `Locus Map`, `Intervals.icu`, `Runalyze`, `GoldenCheetah`), and peer-reviewed security/navigation/physiology papers:
+
+### Key v3.0 Research Insights & Scientific Papers Applied
+
+1. **GNSS Security, Cryptography & Differential Privacy**:
+   - *Spens et al. (CU Boulder / GNSSAlarm)* & *Gross & Humphreys (WVU NavLab)* — Smartphone GNSS spoofing & jamming classification via Android mock-provider inspection, satellite $C/N_0$ flatness/uniformity ($\sigma < 1.35$ dB-Hz single-emitter replay signature), low-elevation vs. zenith power inversion, rolling baseline RF jamming drops, GNSS-vs-wall-clock divergence, and kinematic teleport audits.
+   - *Andrés, Bordenabe, Palamidessi & Strugatzki (ACM CCS 2013), "Geo-Indistinguishability: Differential Privacy for Location-Based Systems"* — Exact 2D Planar Laplace perturbation via the negative-1 Lambert $W_{-1}$ branch ($r = -\frac{1}{\epsilon}(W_{-1}(\frac{p-1}{e})+1)$) plus start/end arc-distance crop shielding and timestamp scrubbing.
+   - *Forensic Proof-of-Location Hash Chains* — Canonical SHA-256 Genesis-to-Tip hash chains paired with a Binary Merkle Root and an external tamper-evident seal ledger + standalone verifiable `.proof.json` certificates.
+   - *At-Rest Local Vault Protection* — Zero-dependency JCA **PBKDF2WithHmacSHA256** (120k iterations) + **GZIP** + **AES-256-GCM** (with AAD header binding) encrypted `.vlvault.json` backup/restore, salted PBKDF2 PIN App Lock with exponential brute-force lockout, and Android `FLAG_SECURE` screenshot/recents blocking.
+2. **Backcountry Personal Safety & Tactical SAR**:
+   - *Fudickar, Lindemann & Schnor, "Threshold-based Fall Detection on Smart Phones"* — 3-phase tri-axial accelerometer FSM (free-fall weightlessness dip -> high-G shock -> post-impact stillness verification with active-motion false-alarm cancellation -> 30s cancelable SOS countdown).
+   - *CalTopo / Gaia GPS / Garmin SAR Standards* — Exact WGS84 Transverse Mercator **UTM** (with Norway/Svalbard exceptions), **MGRS** 100km grid squares down to 1m precision, **Open Location Code (Plus Codes)** encoder/decoder, offline **Dead-Man Switch** check-in timer, ITU **Morse Code SOS (`··· --- ···`)** visual strobe, and zero-permission offline `smsto:` SAR dispatch payloads.
+3. **Elite Endurance Physiology, Physics & Spatial Trajectory Science**:
+   - *Monod & Scherrer (1965)* linear distance-time Critical Speed ($d = D' + CS\cdot t$) + *Skiba (2012/2015)* differential **$D'_{bal}$ Anaerobic Battery** reconstitution curve ($\tau = 546 e^{-0.01\Delta} + 316$).
+   - *Daniels & Gilbert (1979)* **VDOT** oxygen-cost & sustainable fraction solver + high-altitude aerobic capacity adjustment (~7.5%/1000m above 1200m) + *Riegel* race time predictor ($T_2 = T_1(D_2/D_1)^{1.06}$) & 5 training pace zones.
+   - *Martin et al. (1998)* mechanical cycling/running power equation ($P_{\text{roll}} + P_{\text{aero}} + P_{\text{grav}} + P_{\text{accel}}$) with ISA altitude air density $\rho(h)$ and Coggan 30s **Normalized Power (NP)** & **Variability Index (VI)**.
+   - *Benhamou (2004)* trajectory tortuosity, straightness, sinuosity, **Richardson Divider Fractal Dimension ($D_f$)**, alpine **Switchback/Hairpin** detection, 8-sector **Compass Wind-Rose**, **Stop-Delay/Congestion Bottlenecks**, **ISA Altitude Physiology & Hypoxia/Boiling Point**, **WMM Offline Magnetic Declination**, **Distance-Aligned Route Comparison Delta**, and **Local Storage Health & Deduplication**.
+
+---
+
+## 7. Complete v3.0 Boost Integration Matrix (Features #47 – #64, Total = 64 Integrated Features)
+
+| # | Pillar | Feature | Key Implementation Classes | Unit Tested |
+|---|---|---|---|---|
+| 47 | Security | Real-Time GNSS Spoofing, RF Jamming & Mock-Location Sentinel + Post-Track Security Audit | `GnssSecuritySentinel`, `LocationTrackerService`, `LiveScreen`, `TrackDetailScreen` | Yes |
+| 48 | Security | Cryptographic SHA-256 Hash Chain + Binary Merkle Root Track Integrity & `.proof.json` Export | `TrackIntegrityEngine`, `SettingsRepository`, `TrackingRepository`, `TrackDetailScreen` | Yes |
+| 49 | Security | AES-256-GCM + PBKDF2-SHA256 + GZIP Local Encrypted Vault Backup & Seamless Restore (`.vlvault.json`) | `EncryptedVaultEngine`, `TrackingRepository`, `SettingsScreen` | Yes |
+| 50 | Security | Planar Laplace Differential Privacy ($\epsilon$-Geo-Indistinguishability), Endpoint Crop Shield & Timestamp Scrubber | `GeoPrivacyObfuscator`, `TrackExporter`, `SettingsScreen` | Yes |
+| 51 | Safety | Accelerometer Fall / Crash Impact & Post-Impact Immobility Detector with 30s Cancelable Alert | `CrashFallDetectionEngine`, `LocationTrackerService`, `LiveScreen`, `SettingsScreen` | Yes |
+| 52 | Safety | Backcountry Dead-Man Switch Check-In Timer, Visual Morse SOS Strobe & Offline SAR Rescue Kit | `SafetyBeaconEngine`, `LocationTrackerService`, `LiveScreen`, `SettingsScreen` | Yes |
+| 53 | Security | Salted PBKDF2 PIN App Lock, Auto-Lock Timeout, `FLAG_SECURE` Shield & 7-Check Security Audit Score | `AppSecurityLockEngine`, `PrivacySecurityAuditEngine`, `AppLockGateOverlay`, `MainActivity`, `InsightsScreen`, `SettingsScreen` | Yes |
+| 54 | Safety | Tactical SAR Grids: WGS84 UTM, MGRS (1m Precision) & Open Location Code (Plus Codes) | `TacticalGridEngine`, `GeoMath`, `CoordinateFormat`, `LiveScreen`, `SettingsScreen` | Yes |
+| 55 | Analytics | Monod-Scherrer Critical Speed ($CS$), $D'$ Reserve & Skiba $D'_{bal}$ Anaerobic Battery Curve | `CriticalSpeedEngine`, `AnaerobicBatteryChart`, `TrackDetailScreen` | Yes |
+| 56 | Analytics | Jack Daniels Altitude-Adjusted VDOT, Riegel Race Predictor (5K–Marathon) & Training Pace Zones | `RacePredictorEngine`, `TrackDetailScreen`, `InsightsScreen` | Yes |
+| 57 | Analytics | Physics Mechanical Power Estimator (Aero/Rolling/Gravity/Kinetic W, 30s NP, VI, W/kg, Peak W, kJ) | `PowerPhysicsEngine`, `TrackDetailScreen` | Yes |
+| 58 | Analytics | Route Geometry: Straightness, Tortuosity, Sinuosity, Fractal Dimension ($D_f$), Hairpins & Compass Wind-Rose | `RouteGeometryEngine`, `CompassWindRoseChart`, `TrackDetailScreen` | Yes |
+| 59 | Analytics | Stop-Delay, Congestion & Tappable Bottleneck Hotspot Efficiency Analyzer | `StopDelayAnalyticsEngine`, `TrackDetailScreen` | Yes |
+| 60 | Analytics | ISA Altitude Physiology, Air Density, Water Boiling Point, Est. $SpO_2$ & Mountain Hypoxia/AMS Advisor | `AltitudePhysiologyEngine`, `LiveScreen`, `TrackDetailScreen` | Yes |
+| 61 | Improvements | One-Tap Reversed Return Route (Ghost Pacer) + Offline WMM Magnetic Declination (True & Magnetic Bearing) | `TrackEditorEngine`, `MagneticDeclinationEngine`, `TrackingRepository`, `LiveScreen`, `TrackDetailScreen` | Yes |
+| 62 | Improvements | Distance-Aligned Route Comparison & Cumulative Ahead/Behind Time-Delta Curve vs. Matched PR | `TrackComparisonEngine`, `RouteComparisonDeltaChart`, `TrackDetailScreen` | Yes |
+| 63 | Improvements | Storage Health Diagnostics, Duplicate Track Import Detector & One-Tap Empty/Duplicate Cleaner | `StorageHealthEngine`, `TrackingRepository`, `SettingsScreen` | Yes |
+| 64 | Improvements | Athlete Body Mass Calibration (Power/kcal), Manual Known-Altitude Barometer QNH Calibration & SOS Contact | `BarometerAltitudeEngine`, `SettingsRepository`, `LocationTrackerService`, `LiveScreen`, `SettingsScreen` | Yes |

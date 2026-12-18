@@ -14,8 +14,15 @@ import com.vektorlog.gps.data.model.TrackingProfile
 import com.vektorlog.gps.data.model.TransportMode
 import com.vektorlog.gps.data.model.UnitSystem
 import com.vektorlog.gps.data.model.WaypointCategory
+import com.vektorlog.gps.domain.CrashSensitivity
+import com.vektorlog.gps.domain.GnssSecurityFlag
+import com.vektorlog.gps.domain.HypoxiaRiskTier
+import com.vektorlog.gps.domain.IntegrityStatus
 import com.vektorlog.gps.domain.PacingStrategy
+import com.vektorlog.gps.domain.PassphraseStrength
 import com.vektorlog.gps.domain.ReadinessZone
+import com.vektorlog.gps.domain.SecurityCheckId
+import com.vektorlog.gps.domain.SecurityThreatLevel
 import com.vektorlog.gps.domain.TrailDifficulty
 
 @StringRes
@@ -90,6 +97,8 @@ fun CoordinateFormat.labelRes(): Int = when (this) {
     CoordinateFormat.DECIMAL_DEGREES -> R.string.coord_decimal
     CoordinateFormat.DMS -> R.string.coord_dms
     CoordinateFormat.DDM -> R.string.coord_ddm
+    CoordinateFormat.MGRS -> R.string.coord_mgrs
+    CoordinateFormat.PLUS_CODE -> R.string.coord_plus_code
 }
 
 @Composable
@@ -143,4 +152,65 @@ fun ReadinessZone.labelRes(): Int = when (this) {
     ReadinessZone.HIGH_LOAD_CAUTION -> R.string.readiness_caution
     ReadinessZone.OVERREACHING_RISK -> R.string.readiness_overreach
     ReadinessZone.DETRAINING_LOW -> R.string.readiness_low
+}
+
+@StringRes
+fun SecurityThreatLevel.labelRes(): Int = when (this) {
+    SecurityThreatLevel.SECURE -> R.string.security_threat_secure
+    SecurityThreatLevel.ADVISORY -> R.string.security_threat_advisory
+    SecurityThreatLevel.SUSPICIOUS -> R.string.security_threat_suspicious
+    SecurityThreatLevel.COMPROMISED -> R.string.security_threat_compromised
+}
+
+@StringRes
+fun GnssSecurityFlag.labelRes(): Int = when (this) {
+    GnssSecurityFlag.MOCK_LOCATION_PROVIDER -> R.string.sec_flag_mock
+    GnssSecurityFlag.FLAT_CN0_SPOOF_SIGNATURE -> R.string.sec_flag_flat_cn0
+    GnssSecurityFlag.LOW_ELEVATION_POWER_INVERSION -> R.string.sec_flag_elev_inv
+    GnssSecurityFlag.BROADBAND_JAMMING_DROP -> R.string.sec_flag_jamming
+    GnssSecurityFlag.CLOCK_DRIFT_ANOMALY -> R.string.sec_flag_clock
+    GnssSecurityFlag.KINEMATIC_TELEPORT_SPIKE -> R.string.sec_flag_teleport
+    GnssSecurityFlag.SINGLE_CONSTELLATION_DROP -> R.string.sec_flag_single_const
+    GnssSecurityFlag.NON_MONOTONIC_TIME -> R.string.sec_flag_time_rev
+}
+
+@StringRes
+fun IntegrityStatus.labelRes(): Int = when (this) {
+    IntegrityStatus.VERIFIED -> R.string.integrity_verified
+    IntegrityStatus.MODIFIED -> R.string.integrity_modified
+    IntegrityStatus.UNSEALED -> R.string.integrity_unsealed
+}
+
+@StringRes
+fun HypoxiaRiskTier.labelRes(): Int = when (this) {
+    HypoxiaRiskTier.SEA_LEVEL -> R.string.hypoxia_sea_level
+    HypoxiaRiskTier.MODERATE_ALTITUDE -> R.string.hypoxia_moderate
+    HypoxiaRiskTier.HIGH_ALTITUDE -> R.string.hypoxia_high
+    HypoxiaRiskTier.VERY_HIGH_ALTITUDE -> R.string.hypoxia_very_high
+    HypoxiaRiskTier.EXTREME_ALTITUDE -> R.string.hypoxia_extreme
+}
+
+@StringRes
+fun CrashSensitivity.labelRes(): Int = when (this) {
+    CrashSensitivity.LOW -> R.string.crash_sens_low
+    CrashSensitivity.BALANCED -> R.string.crash_sens_balanced
+    CrashSensitivity.HIGH -> R.string.crash_sens_high
+}
+
+@StringRes
+fun SecurityCheckId.labelRes(): Int = when (this) {
+    SecurityCheckId.PRIVACY_ZONES_CONFIGURED -> R.string.audit_chk_privacy_zones
+    SecurityCheckId.EXPORT_REDACTION_ENABLED -> R.string.audit_chk_export_redaction
+    SecurityCheckId.APP_PIN_LOCK_ACTIVE -> R.string.audit_chk_pin_lock
+    SecurityCheckId.SCREEN_SHIELD_FLAG_SECURE -> R.string.audit_chk_screen_shield
+    SecurityCheckId.LOCAL_ONLY_OFFLINE_MAP -> R.string.audit_chk_offline_map
+    SecurityCheckId.GNSS_SPOOFING_SENTINEL -> R.string.audit_chk_spoof_sentinel
+    SecurityCheckId.ADVANCED_EXPORT_OBFUSCATION -> R.string.audit_chk_export_obf
+}
+
+@StringRes
+fun PassphraseStrength.labelRes(): Int = when (this) {
+    PassphraseStrength.WEAK -> R.string.vault_pass_weak
+    PassphraseStrength.FAIR -> R.string.vault_pass_fair
+    PassphraseStrength.STRONG -> R.string.vault_pass_strong
 }

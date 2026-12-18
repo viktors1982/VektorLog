@@ -162,6 +162,26 @@ class BarometerAltitudeEngine(
     @Synchronized
     fun currentSeaLevelPressureHpa(): Float = seaLevelPressureHpa.toFloat()
 
+    /**
+     * Manual known-altitude QNH benchmark calibration (e.g., at a trailhead elevation sign).
+     * Immediately locks sea-level pressure P0 without complementary lag.
+     */
+    @Synchronized
+    fun calibrateKnownAltitudeManual(pressureHpa: Float, knownAltitudeM: Double): Float {
+        if (!pressureHpa.isFinite() || pressureHpa !in 300f..1100f || !knownAltitudeM.isFinite()) {
+            return seaLevelPressureHpa.toFloat()
+        }
+        val ratio = (1.0 - knownAltitudeM.coerceIn(-400.0, 9_000.0) / 44330.0).coerceIn(0.1, 1.5)
+        val computedP0 = pressureHpa / ratio.pow(5.255)
+        if (computedP0 in 870.0..1085.0) {
+            seaLevelPressureHpa = computedP0
+            calibratedFromGps = true
+            lastAltitudeM = knownAltitudeM
+            lastElevationAnchorM = knownAltitudeM
+        }
+        return seaLevelPressureHpa.toFloat()
+    }
+
     companion object {
         /**
          * Stateless elevation gain/loss recomputation for an existing point list (e.g., after edit/import).

@@ -16,9 +16,12 @@ import com.vektorlog.gps.data.model.MapStyleMode
 import com.vektorlog.gps.data.model.TrackColorMode
 import com.vektorlog.gps.data.model.TrackingProfile
 import com.vektorlog.gps.data.model.UnitSystem
+import com.vektorlog.gps.domain.CrashSensitivity
+import com.vektorlog.gps.domain.PrivacyExportOptions
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
+import org.json.JSONObject
 
 private val Context.vektorDataStore: DataStore<Preferences> by preferencesDataStore(name = "vektorlog_prefs")
 
@@ -58,8 +61,29 @@ data class VektorLogSettings(
     val audioSplitIntervalMeters: Int = 1_000,
     val offRouteAlertEnabled: Boolean = true,
     val offRouteAlertMeters: Float = 35f,
-    val activeGhostTrackId: Long = -1L
+    val activeGhostTrackId: Long = -1L,
+    // v3.0 Boost: Security, Safety, Privacy Obfuscation & Athlete Physiology
+    val userWeightKg: Float = 75f,
+    val spoofingSentinelEnabled: Boolean = true,
+    val screenSecurityEnabled: Boolean = false,
+    val appLockEnabled: Boolean = false,
+    val appLockPinHash: String = "",
+    val appLockTimeoutSec: Int = 60,
+    val exportEndpointTrimMeters: Float = 0f,
+    val exportGeoIndistinguishabilityMeters: Float = 0f,
+    val exportStripTimestamps: Boolean = false,
+    val crashDetectionEnabled: Boolean = false,
+    val crashSensitivity: CrashSensitivity = CrashSensitivity.BALANCED,
+    val deadManSwitchMinutes: Int = 0,
+    val emergencyContactName: String = "",
+    val emergencyContactPhone: String = ""
 ) {
+    fun privacyExportOptions(): PrivacyExportOptions = PrivacyExportOptions(
+        redactPrivacyZones = privacyRedactionOnExport,
+        endpointTrimMeters = exportEndpointTrimMeters.toDouble().coerceAtLeast(0.0),
+        geoIndistinguishabilityRadiusMeters = exportGeoIndistinguishabilityMeters.toDouble().coerceAtLeast(0.0),
+        stripTimestamps = exportStripTimestamps
+    )
     fun effectiveIntervalMs(): Long = when (trackingProfile) {
         TrackingProfile.CUSTOM -> customIntervalMs.coerceIn(1_000L, 120_000L)
         else -> trackingProfile.defaultIntervalMs
@@ -117,6 +141,21 @@ class SettingsRepository(private val context: Context) {
         val OFF_ROUTE_ALERT_ENABLED = booleanPreferencesKey("off_route_alert_enabled")
         val OFF_ROUTE_ALERT_METERS = floatPreferencesKey("off_route_alert_meters")
         val ACTIVE_GHOST_TRACK_ID = longPreferencesKey("active_ghost_track_id")
+        val USER_WEIGHT_KG = floatPreferencesKey("user_weight_kg")
+        val SPOOFING_SENTINEL = booleanPreferencesKey("spoofing_sentinel")
+        val SCREEN_SECURITY = booleanPreferencesKey("screen_security")
+        val APP_LOCK_ENABLED = booleanPreferencesKey("app_lock_enabled")
+        val APP_LOCK_PIN_HASH = stringPreferencesKey("app_lock_pin_hash")
+        val APP_LOCK_TIMEOUT_SEC = intPreferencesKey("app_lock_timeout_sec")
+        val EXPORT_ENDPOINT_TRIM_M = floatPreferencesKey("export_endpoint_trim_m")
+        val EXPORT_GEO_INDIST_M = floatPreferencesKey("export_geo_indist_m")
+        val EXPORT_STRIP_TIMESTAMPS = booleanPreferencesKey("export_strip_timestamps")
+        val CRASH_DETECTION_ENABLED = booleanPreferencesKey("crash_detection_enabled")
+        val CRASH_SENSITIVITY = stringPreferencesKey("crash_sensitivity")
+        val DEAD_MAN_SWITCH_MIN = intPreferencesKey("dead_man_switch_min")
+        val EMERGENCY_CONTACT_NAME = stringPreferencesKey("emergency_contact_name")
+        val EMERGENCY_CONTACT_PHONE = stringPreferencesKey("emergency_contact_phone")
+        val INTEGRITY_SEALS_JSON = stringPreferencesKey("integrity_seals_json")
     }
 
     val settingsFlow: Flow<VektorLogSettings> = context.vektorDataStore.data.map { prefs ->
@@ -162,7 +201,22 @@ class SettingsRepository(private val context: Context) {
             audioSplitIntervalMeters = prefs[Keys.AUDIO_SPLIT_INTERVAL_M] ?: 1_000,
             offRouteAlertEnabled = prefs[Keys.OFF_ROUTE_ALERT_ENABLED] ?: true,
             offRouteAlertMeters = prefs[Keys.OFF_ROUTE_ALERT_METERS] ?: 35f,
-            activeGhostTrackId = prefs[Keys.ACTIVE_GHOST_TRACK_ID] ?: -1L
+            activeGhostTrackId = prefs[Keys.ACTIVE_GHOST_TRACK_ID] ?: -1L,
+            userWeightKg = prefs[Keys.USER_WEIGHT_KG] ?: 75f,
+            spoofingSentinelEnabled = prefs[Keys.SPOOFING_SENTINEL] ?: true,
+            screenSecurityEnabled = prefs[Keys.SCREEN_SECURITY] ?: false,
+            appLockEnabled = prefs[Keys.APP_LOCK_ENABLED] ?: false,
+            appLockPinHash = prefs[Keys.APP_LOCK_PIN_HASH] ?: "",
+            appLockTimeoutSec = prefs[Keys.APP_LOCK_TIMEOUT_SEC] ?: 60,
+            exportEndpointTrimMeters = prefs[Keys.EXPORT_ENDPOINT_TRIM_M] ?: 0f,
+            exportGeoIndistinguishabilityMeters = prefs[Keys.EXPORT_GEO_INDIST_M] ?: 0f,
+            exportStripTimestamps = prefs[Keys.EXPORT_STRIP_TIMESTAMPS] ?: false,
+            crashDetectionEnabled = prefs[Keys.CRASH_DETECTION_ENABLED] ?: false,
+            crashSensitivity = prefs[Keys.CRASH_SENSITIVITY]?.let { safeEnum(it, CrashSensitivity.BALANCED) }
+                ?: CrashSensitivity.BALANCED,
+            deadManSwitchMinutes = prefs[Keys.DEAD_MAN_SWITCH_MIN] ?: 0,
+            emergencyContactName = prefs[Keys.EMERGENCY_CONTACT_NAME] ?: "",
+            emergencyContactPhone = prefs[Keys.EMERGENCY_CONTACT_PHONE] ?: ""
         )
     }
 
@@ -175,6 +229,13 @@ class SettingsRepository(private val context: Context) {
 
     fun getCachedOnboardingCompleted(): Boolean =
         syncPrefs.getBoolean("onboarding_done", false)
+
+    fun getCachedAppLockEnabled(): Boolean =
+        syncPrefs.getBoolean("app_lock_enabled", false) &&
+            !syncPrefs.getString("app_lock_pin_hash", "").isNullOrBlank()
+
+    fun getCachedScreenSecurityEnabled(): Boolean =
+        syncPrefs.getBoolean("screen_security", false)
 
     fun getCachedUnitSystem(): UnitSystem {
         val raw = syncPrefs.getString("unit_system", UnitSystem.METRIC.name)
@@ -327,6 +388,96 @@ class SettingsRepository(private val context: Context) {
 
     suspend fun setActiveGhostTrackId(trackId: Long) {
         context.vektorDataStore.edit { it[Keys.ACTIVE_GHOST_TRACK_ID] = trackId }
+    }
+
+    suspend fun setUserWeightKg(weightKg: Float) {
+        context.vektorDataStore.edit { it[Keys.USER_WEIGHT_KG] = weightKg.coerceIn(35f, 180f) }
+    }
+
+    suspend fun setSpoofingSentinelEnabled(enabled: Boolean) {
+        context.vektorDataStore.edit { it[Keys.SPOOFING_SENTINEL] = enabled }
+    }
+
+    suspend fun setScreenSecurityEnabled(enabled: Boolean) {
+        syncPrefs.edit().putBoolean("screen_security", enabled).apply()
+        context.vektorDataStore.edit { it[Keys.SCREEN_SECURITY] = enabled }
+    }
+
+    suspend fun setAppPinLock(enabled: Boolean, pinHash: String? = null, timeoutSec: Int? = null) {
+        val currentHash = pinHash ?: getCurrentSettings().appLockPinHash
+        val effectiveEnabled = enabled && currentHash.isNotBlank()
+        syncPrefs.edit()
+            .putBoolean("app_lock_enabled", effectiveEnabled)
+            .putString("app_lock_pin_hash", currentHash)
+            .apply()
+        context.vektorDataStore.edit {
+            it[Keys.APP_LOCK_ENABLED] = effectiveEnabled
+            if (pinHash != null) it[Keys.APP_LOCK_PIN_HASH] = pinHash
+            if (timeoutSec != null) it[Keys.APP_LOCK_TIMEOUT_SEC] = timeoutSec.coerceIn(0, 1800)
+        }
+    }
+
+    suspend fun setExportObfuscation(
+        endpointTrimMeters: Float? = null,
+        geoIndistMeters: Float? = null,
+        stripTimestamps: Boolean? = null
+    ) {
+        context.vektorDataStore.edit {
+            if (endpointTrimMeters != null) {
+                it[Keys.EXPORT_ENDPOINT_TRIM_M] = endpointTrimMeters.coerceIn(0f, 5_000f)
+            }
+            if (geoIndistMeters != null) {
+                it[Keys.EXPORT_GEO_INDIST_M] = geoIndistMeters.coerceIn(0f, 1_000f)
+            }
+            if (stripTimestamps != null) {
+                it[Keys.EXPORT_STRIP_TIMESTAMPS] = stripTimestamps
+            }
+        }
+    }
+
+    suspend fun setCrashDetection(enabled: Boolean, sensitivity: CrashSensitivity? = null) {
+        context.vektorDataStore.edit {
+            it[Keys.CRASH_DETECTION_ENABLED] = enabled
+            if (sensitivity != null) it[Keys.CRASH_SENSITIVITY] = sensitivity.name
+        }
+    }
+
+    suspend fun setDeadManSwitchMinutes(minutes: Int) {
+        context.vektorDataStore.edit { it[Keys.DEAD_MAN_SWITCH_MIN] = minutes.coerceIn(0, 720) }
+    }
+
+    suspend fun setEmergencyContact(name: String, phone: String) {
+        context.vektorDataStore.edit {
+            it[Keys.EMERGENCY_CONTACT_NAME] = name.trim().take(64)
+            it[Keys.EMERGENCY_CONTACT_PHONE] = phone.trim().take(32)
+        }
+    }
+
+    /**
+     * Separate tamper-evident integrity seal ledger (stored in DataStore independent of Room SQLite)
+     * mapping trackId -> SHA-256 chain+Merkle seal hex.
+     */
+    suspend fun saveTrackIntegritySeal(trackId: Long, sealHex: String) {
+        context.vektorDataStore.edit { prefs ->
+            val map = runCatching { JSONObject(prefs[Keys.INTEGRITY_SEALS_JSON] ?: "{}") }.getOrElse { JSONObject() }
+            map.put(trackId.toString(), sealHex)
+            prefs[Keys.INTEGRITY_SEALS_JSON] = map.toString()
+        }
+    }
+
+    suspend fun getTrackIntegritySeal(trackId: Long): String? {
+        val raw = context.vektorDataStore.data.first()[Keys.INTEGRITY_SEALS_JSON] ?: return null
+        val map = runCatching { JSONObject(raw) }.getOrNull() ?: return null
+        return map.optString(trackId.toString(), "").takeIf { it.isNotBlank() }
+    }
+
+    suspend fun removeTrackIntegritySeal(trackId: Long) {
+        context.vektorDataStore.edit { prefs ->
+            val raw = prefs[Keys.INTEGRITY_SEALS_JSON] ?: return@edit
+            val map = runCatching { JSONObject(raw) }.getOrNull() ?: return@edit
+            map.remove(trackId.toString())
+            prefs[Keys.INTEGRITY_SEALS_JSON] = map.toString()
+        }
     }
 
     private inline fun <reified T : Enum<T>> safeEnum(name: String?, fallback: T): T {

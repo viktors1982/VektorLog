@@ -553,5 +553,202 @@
     <string name="settings_offroute_title">Ghost Off-Route Deviation Alert</string>
     <string name="settings_offroute_desc">Alert when deviating more than %1$dm from reference route</string>
     <string name="settings_offroute_radius_fmt">Off-Route Threshold: %1$d m</string>
-    <string name="settings_import_file_v2">Import GPX / KML / TCX / NMEA / GeoJSON / Google Timeline</string>
+    <string name="settings_import_file_v2">Import GPX / KML / TCX / NMEA / GeoJSON / Vault / Google Timeline</string>
+    <string name="settings_check_updates_loghub">Check Updates via LogHub</string>
+
+    <!-- v3.0 Boost: Security, Safety, Forensic Integrity, Encrypted Vault & Pro Analytics -->
+    <string name="coord_mgrs">MGRS</string>
+    <string name="coord_plus_code">Plus Code</string>
+    <string name="action_close">Close</string>
+    <string name="action_lock_now">Lock Now</string>
+    <string name="option_off">Off</string>
+
+    <!-- Security & GNSS Anti-Spoofing Sentinel -->
+    <string name="security_threat_secure">SECURE</string>
+    <string name="security_threat_advisory">ADVISORY</string>
+    <string name="security_threat_suspicious">SUSPICIOUS</string>
+    <string name="security_threat_compromised">COMPROMISED</string>
+    <string name="sec_flag_mock">Mock Location</string>
+    <string name="sec_flag_flat_cn0">Flat C/N0 Spoof</string>
+    <string name="sec_flag_elev_inv">Horizon Power Inv.</string>
+    <string name="sec_flag_jamming">RF Jamming Drop</string>
+    <string name="sec_flag_clock">Clock Drift</string>
+    <string name="sec_flag_teleport">Teleport Spike</string>
+    <string name="sec_flag_single_const">Constellation Collapse</string>
+    <string name="sec_flag_time_rev">Time Reversal</string>
+
+    <!-- Forensic Hash Chain & Integrity -->
+    <string name="integrity_verified">VERIFIED</string>
+    <string name="integrity_modified">MODIFIED</string>
+    <string name="integrity_unsealed">UNSEALED</string>
+    <string name="track_forensic_title">Forensic Seal &amp; GNSS Security</string>
+    <string name="track_forensic_seal_fmt">SHA-256 Chain Seal: %1$s</string>
+    <string name="track_security_audit_fmt">Trust %1$d/100 (%2$s) • Teleports %3$d • Time rev %4$d</string>
+    <string name="track_forensic_seal_btn">Seal Integrity</string>
+    <string name="track_forensic_export_btn">Export Proof</string>
+    <string name="track_forensic_sealed_snackbar">Track sealed with SHA-256 proof %1$s</string>
+
+    <!-- App Lock Gate -->
+    <string name="lock_screen_title">VektorLog Vault Locked</string>
+    <string name="lock_screen_subtitle">Enter your PIN to access local GPS tracks, maps, and timelines.</string>
+    <string name="lock_screen_unlock_btn">Unlock</string>
+    <string name="lock_screen_wrong_pin">Incorrect PIN. Try again.</string>
+    <string name="lock_screen_cooldown_fmt">Too many attempts. Wait %1$ds.</string>
+
+    <!-- Live Safety Shield, Crash Detection, Dead-Man Switch, SOS & Barometer Calibration -->
+    <string name="live_safety_shield_title">Security &amp; Safety Shield</string>
+    <string name="live_gnss_trust_fmt">%1$s (%2$d/100)</string>
+    <string name="live_deadman_remaining_fmt">Check-In Timer: %1$s left</string>
+    <string name="live_deadman_overdue">CHECK-IN OVERDUE — SOS ARMED</string>
+    <string name="live_deadman_checkin_btn">Check In</string>
+    <string name="live_deadman_checked_in">Safety check-in timer reset</string>
+    <string name="live_sos_kit_btn">SOS Rescue</string>
+    <string name="live_morse_sos_btn">Morse SOS</string>
+    <string name="live_crash_countdown_fmt">IMPACT DETECTED (%1$.1fG) — SOS in %2$ds</string>
+    <string name="live_crash_sos_triggered">IMPACT ALERT TRIGGERED — OPEN SOS KIT</string>
+    <string name="live_crash_im_ok">I\'m OK</string>
+    <string name="live_sos_open_btn">Open SOS</string>
+    <string name="live_sos_dialog_title">Offline SAR Emergency Beacon</string>
+    <string name="live_sos_mgrs_fmt">MGRS: %1$s</string>
+    <string name="live_sos_plus_fmt">Plus Code: %1$s</string>
+    <string name="live_sos_sms_btn">Send SMS</string>
+    <string name="live_sos_share_btn">Share SOS</string>
+    <string name="live_sos_copy_btn">Copy Coordinates &amp; Payload</string>
+    <string name="live_sos_copied">Emergency rescue coordinates copied</string>
+    <string name="live_morse_strobe_desc">International Morse Code SOS Strobe Active</string>
+    <string name="live_backtrack_mag_fmt">Magnetic: %1$d°M (Decl %2$+.1f°)</string>
+    <string name="live_baro_calibrate_btn">Calibrate</string>
+    <string name="live_baro_cal_title">Manual Barometer QNH Calibration</string>
+    <string name="live_baro_cal_desc">Enter your known benchmark altitude (meters) to lock sea-level pressure QNH immediately.</string>
+    <string name="live_baro_cal_hint">Known Altitude (m)</string>
+    <string name="live_baro_cal_done">Barometer calibrated to %1$d m</string>
+    <string name="live_alt_phys_fmt">Eff. O₂ %1$.1f%% • Air %2$.2f kg/m³ • Boil %3$.1f°C • %4$s</string>
+
+    <!-- Notifications v3.0 -->
+    <string name="notif_gnss_security_title">GNSS Security Alert</string>
+    <string name="notif_gnss_security_body">Possible GPS spoofing, mock fix, or jamming detected (Trust %1$d/100).</string>
+    <string name="notif_crash_detected_title">Possible Fall / Crash Detected</string>
+    <string name="notif_crash_detected_body">%1$.1fG impact followed by immobility. Tap to cancel within %2$ds.</string>
+    <string name="notif_crash_sos_title">Impact SOS Armed</string>
+    <string name="notif_crash_sos_body">Open VektorLog to dispatch emergency coordinates or cancel alert.</string>
+    <string name="notif_deadman_overdue_title">Safety Check-In Overdue</string>
+    <string name="notif_deadman_overdue_body">Your backcountry Dead-Man Switch expired. Open VektorLog to check in or send SOS.</string>
+
+    <!-- Hypoxia & Crash Sensitivity Labels -->
+    <string name="hypoxia_sea_level">Sea Level</string>
+    <string name="hypoxia_moderate">Moderate Alt.</string>
+    <string name="hypoxia_high">High Alt. (AMS Risk)</string>
+    <string name="hypoxia_very_high">Very High Alt.</string>
+    <string name="hypoxia_extreme">Extreme Hypoxia</string>
+    <string name="crash_sens_low">Low (4.2G)</string>
+    <string name="crash_sens_balanced">Balanced (3.2G)</string>
+    <string name="crash_sens_high">High (2.5G)</string>
+
+    <!-- Track Detail v3.0 Super Analytics -->
+    <string name="track_reversed_name_fmt">%1$s (Reversed)</string>
+    <string name="track_toolkit_reverse_ghost">Create Reversed Return Route (Set Ghost)</string>
+    <string name="track_snackbar_reversed_ghost">Reversed return route created &amp; set as Ghost Pacer</string>
+    <string name="track_compare_title_fmt">Delta vs %1$s</string>
+    <string name="track_compare_meta_fmt">Max ahead %1$ds • Max behind %2$ds • Best gain @%3$d%% • Loss @%4$d%%</string>
+    <string name="track_power_title">Mechanical Power Physics</string>
+    <string name="track_power_avg">Avg Power</string>
+    <string name="track_power_np">Norm. (NP)</string>
+    <string name="track_power_work">Work</string>
+    <string name="track_power_vi">VI</string>
+    <string name="track_power_peaks_fmt">Peaks: 5s %1$dW • 1m %2$dW • 5m %3$dW</string>
+    <string name="track_power_chart_label">Estimated Watts</string>
+    <string name="track_cs_title">Critical Speed &amp; Anaerobic Battery</string>
+    <string name="track_cs_min_batt_fmt">Min Battery %1$d%%</string>
+    <string name="track_cs_speed">Crit. Speed</string>
+    <string name="track_cs_pace">CS Pace</string>
+    <string name="track_cs_matches">Matches</string>
+    <string name="track_vdot_title">VDOT &amp; Race Predictor</string>
+    <string name="track_vdot_paces_fmt">Easy %1$s • Threshold %2$s • Interval %3$s</string>
+    <string name="track_geom_title">Route Geometry &amp; Wind Rose</string>
+    <string name="track_geom_metrics_fmt">Straight %1$.2f • Tortuosity %2$.2f× • Fractal D %3$.2f</string>
+    <string name="track_geom_turns_fmt">Hairpins %1$d • Total Turn %2$d° • Dom. %3$s</string>
+    <string name="track_stops_title">Stop-Delay &amp; Congestion</string>
+    <string name="track_stops_eff_fmt">Efficiency %1$d%%</string>
+    <string name="track_stops_breakdown_fmt">Cruise %1$s • Crawl %2$s • Stopped %3$s</string>
+    <string name="track_stops_meta_fmt">Stops: %1$d (%2$.1f/km) • Longest %3$s</string>
+    <string name="track_stop_hotspot_fmt">Delay Hotspot #%1$d @ %2$s (tap to jump)</string>
+    <string name="track_altitude_phys_title">Peak Altitude Physiology</string>
+    <string name="track_altitude_phys_fmt">Eff. O₂ %1$.1f%% • Est. SpO₂ %2$d%% • Boil %3$.1f°C • VO₂ -%4$.1f%%</string>
+
+    <!-- Insights v3.0 Security Audit & Career VDOT -->
+    <string name="insights_security_audit_title">Security &amp; Privacy Posture</string>
+    <string name="insights_security_score_fmt">Grade %1$s (%2$d/100)</string>
+    <string name="audit_chk_privacy_zones">Privacy Zones configured (Home/Work)</string>
+    <string name="audit_chk_export_redaction">Auto-redact Privacy Zones on export</string>
+    <string name="audit_chk_pin_lock">Salted PBKDF2 PIN App Lock enabled</string>
+    <string name="audit_chk_screen_shield">FLAG_SECURE Screenshot Blocker enabled</string>
+    <string name="audit_chk_offline_map">Local-Only offline map (0 network calls)</string>
+    <string name="audit_chk_spoof_sentinel">GNSS Anti-Spoofing &amp; Jamming Sentinel ON</string>
+    <string name="audit_chk_export_obf">Export endpoint crop, DP noise, or time scrub ON</string>
+    <string name="insights_vdot_title">Career Running VDOT &amp; Race Forecast</string>
+
+    <!-- Settings v3.0 Security, Privacy, Safety, Encrypted Vault & Storage Health -->
+    <string name="settings_section_security">Security, App Lock &amp; Privacy Shield</string>
+    <string name="settings_spoof_sentinel_title">GNSS Anti-Spoofing &amp; Jamming Sentinel</string>
+    <string name="settings_spoof_sentinel_desc">Detect mock providers, flat C/N0 spoofers, clock drift &amp; RF jamming live</string>
+    <string name="settings_screen_secure_title">Screenshot &amp; Recents Shield (FLAG_SECURE)</string>
+    <string name="settings_screen_secure_desc">Block screenshots, screen recording, and task-switcher previews</string>
+    <string name="settings_pin_setup_btn">Set PIN App Lock</string>
+    <string name="settings_pin_change_btn">Change PIN</string>
+    <string name="settings_pin_disable_btn">Disable PIN</string>
+    <string name="settings_pin_timeout_label">Auto-Lock After Background</string>
+    <string name="settings_timeout_immediate">Instant</string>
+    <string name="settings_pin_dialog_title">Configure Vault PIN</string>
+    <string name="settings_pin_dialog_desc">4–8 numeric digits stored as salted PBKDF2-SHA256 hash (never plaintext).</string>
+    <string name="settings_pin_new_hint">Enter PIN (4–8 digits)</string>
+    <string name="settings_pin_confirm_hint">Confirm PIN</string>
+    <string name="settings_pin_mismatch">PIN must be 4–8 digits and match confirmation</string>
+    <string name="settings_pin_enabled_snackbar">PIN Vault Lock enabled</string>
+    <string name="settings_pin_disabled_snackbar">PIN Vault Lock disabled</string>
+    <string name="settings_endpoint_trim_label">Export Start/End Privacy Crop Shield</string>
+    <string name="settings_geo_indist_label">Export Planar Laplace Differential Privacy</string>
+    <string name="settings_strip_ts_title">Anonymize Export Timestamps</string>
+    <string name="settings_strip_ts_desc">Shift exported dates to Jan 1, 2000 while preserving durations &amp; speeds</string>
+
+    <string name="settings_section_safety">Backcountry Safety &amp; Athlete Profile</string>
+    <string name="settings_crash_detect_title">Fall &amp; Crash Impact Detector</string>
+    <string name="settings_crash_detect_desc">Uses accelerometer high-G shock + post-impact immobility during tracking</string>
+    <string name="settings_deadman_label">Dead-Man Switch Check-In Timer</string>
+    <string name="settings_sos_contact_add_btn">Configure Emergency SOS Contact</string>
+    <string name="settings_sos_contact_set_fmt">SOS Contact: %1$s (%2$s)</string>
+    <string name="settings_sos_contact_title">Emergency SOS Contact</string>
+    <string name="settings_sos_contact_name_hint">Contact Name</string>
+    <string name="settings_sos_contact_phone_hint">Phone Number (for offline SMS)</string>
+    <string name="settings_user_weight_fmt">Athlete Body Mass: %1$d kg (for Power &amp; kcal)</string>
+
+    <string name="settings_export_encrypted_vault">Export AES-256-GCM Encrypted Vault (.vlvault)</string>
+    <string name="vault_export_dialog_title">Create Encrypted Vault Backup</string>
+    <string name="vault_export_dialog_desc">Compresses and encrypts all tracks, waypoints, and places with PBKDF2-SHA256 + AES-256-GCM.</string>
+    <string name="vault_passphrase_hint">Passphrase (min 6 chars)</string>
+    <string name="vault_passphrase_confirm_hint">Confirm Passphrase</string>
+    <string name="vault_passphrase_error">Passphrases must match (min 6 characters)</string>
+    <string name="vault_strength_fmt">Passphrase Strength: %1$s</string>
+    <string name="vault_pass_weak">Weak</string>
+    <string name="vault_pass_fair">Fair</string>
+    <string name="vault_pass_strong">Strong</string>
+    <string name="vault_encrypt_export_btn">Encrypt &amp; Export</string>
+    <string name="vault_import_dialog_title">Decrypt Encrypted Vault</string>
+    <string name="vault_import_dialog_desc">Enter passphrase to decrypt &amp; restore %1$s.</string>
+    <string name="vault_decrypt_import_btn">Decrypt &amp; Import</string>
+    <string name="vault_decrypt_failed">Wrong passphrase or tampered vault file</string>
+
+    <plurals name="settings_storage_health_fmt">
+        <item quantity="one">Storage Health: %1$d track • %2$d pts • ~%3$d KB • Score %4$d/100</item>
+        <item quantity="other">Storage Health: %1$d tracks • %2$d pts • ~%3$d KB • Score %4$d/100</item>
+    </plurals>
+    <string name="settings_clean_empty_btn">Clean Empty (%1$d)</string>
+    <string name="settings_clean_dups_btn">Deduplicate (%1$d)</string>
+    <plurals name="settings_cleaned_empty_fmt">
+        <item quantity="one">Removed %1$d empty track</item>
+        <item quantity="other">Removed %1$d empty tracks</item>
+    </plurals>
+    <plurals name="settings_cleaned_dups_fmt">
+        <item quantity="one">Removed %1$d duplicate track</item>
+        <item quantity="other">Removed %1$d duplicate tracks</item>
+    </plurals>
 </resources>
