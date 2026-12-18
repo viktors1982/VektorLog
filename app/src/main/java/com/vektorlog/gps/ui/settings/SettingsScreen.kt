@@ -7,6 +7,7 @@ import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.os.PowerManager
+import android.provider.OpenableColumns
 import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -17,6 +18,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -56,6 +58,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
+import androidx.core.net.toUri
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -67,9 +70,14 @@ import com.vektorlog.gps.data.model.CoordinateFormat
 import com.vektorlog.gps.data.model.TrackingProfile
 import com.vektorlog.gps.data.model.UnitSystem
 import com.vektorlog.gps.data.prefs.VektorLogSettings
+import com.vektorlog.gps.service.VektorLogTileService
+import com.vektorlog.gps.ui.labelRes
+import com.vektorlog.gps.ui.localizedLabel
 import com.vektorlog.gps.ui.theme.VektorColors
 import com.vektorlog.gps.util.AppLanguage
 import com.vektorlog.gps.util.AppLocaleManager
+import com.vektorlog.gps.util.AppShortcutsManager
+import com.vektorlog.gps.widget.VektorLogGlanceWidget
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -121,28 +129,41 @@ fun SettingsScreen(
         tileCacheBytes = container.mapTileCacheManager.cacheSizeBytes()
     }
 
-    // Universal file importer (GPX, KML, GeoJSON, VektorLog JSON, Google Maps Timeline JSON)
+    // Universal OOM-safe streaming file importer (GPX, KML, GeoJSON, VektorLog JSON, Google Maps Timeline JSON)
     val importLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.OpenDocument()
     ) { uri: Uri? ->
         if (uri == null) return@rememberLauncherForActivityResult
         scope.launch {
-            val content = withContext(Dispatchers.IO) {
+            val summary = withContext(Dispatchers.IO) {
                 runCatching {
-                    context.contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() }
+                    val displayName = resolveDocumentDisplayName(context, uri)
+                        ?: uri.lastPathSegment
+                        ?: "Imported Track"
+                    context.contentResolver.openInputStream(uri)?.use { stream ->
+                        trackingRepo.importStream(stream, displayName)
+                    }
                 }.getOrNull()
             }
-            if (content.isNullOrBlank()) {
-                snackbarHostState.showSnackbar("Failed to read selected file")
+            if (summary == null) {
+                snackbarHostState.showSnackbar(context.getString(R.string.settings_import_failed))
                 return@launch
             }
-            val result = withContext(Dispatchers.IO) {
-                trackingRepo.importContent(content, uri.lastPathSegment ?: "Imported Track")
-            }
-            val msg = if (result.tracks.isEmpty() && result.waypoints.isEmpty() && result.places.isEmpty()) {
-                "Import (${result.sourceFormat}): ${result.warnings.joinToString()}"
+            val msg = if (summary.tracksCount == 0 && summary.waypointsCount == 0 && summary.placesCount == 0) {
+                context.getString(
+                    R.string.settings_import_empty_fmt,
+                    summary.sourceFormat,
+                    summary.warnings.joinToString()
+                )
             } else {
-                "Imported ${result.tracks.size} tracks, ${result.waypoints.size} pins, ${result.places.size} places (${result.sourceFormat})"
+                context.getString(
+                    R.string.settings_import_success_fmt,
+                    summary.tracksCount,
+                    summary.pointsCount,
+                    summary.waypointsCount,
+                    summary.placesCount,
+                    summary.sourceFormat
+                )
             }
             snackbarHostState.showSnackbar(msg)
         }
@@ -168,7 +189,8 @@ fun SettingsScreen(
 
     Scaffold(
         modifier = modifier,
-        snackbarHost = { SnackbarHost(snackbarHostState) }
+        snackbarHost = { SnackbarHost(snackbarHostState) },
+        contentWindowInsets = WindowInsets(0, 0, 0, 0)
     ) { pad ->
         LazyColumn(
             modifier = Modifier
@@ -193,29 +215,26 @@ fun SettingsScreen(
                         modifier = Modifier.horizontalScroll(rememberScrollState()),
                         horizontalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
-                        val profileLabels = listOf(
-                            TrackingProfile.ULTRA_PRECISION to "Ultra 1s",
-                            TrackingProfile.SPORT to "Sport 2s",
-                            TrackingProfile.BALANCED_SMART to "Smart 5s",
-                            TrackingProfile.BATTERY_SAVER to "Saver 15s",
-                            TrackingProfile.TIMELINE_PASSIVE to "Timeline 30s",
-                            TrackingProfile.CUSTOM to "Custom"
-                        )
-                        profileLabels.forEach { (prof, label) ->
+                        TrackingProfile.entries.forEach { prof ->
                             FilterChip(
                                 selected = settings.trackingProfile == prof,
                                 onClick = { scope.launch { settingsRepo.setTrackingProfile(prof) } },
-                                label = { Text(label, fontSize = 11.sp) }
+                                label = { Text(prof.localizedLabel(), fontSize = 11.sp) }
                             )
                         }
                     }
                     Text(
-                        text = "Active: ${settings.effectiveIntervalMs() / 1000L}s • Min ${settings.effectiveMinDistanceM().toInt()}m • Max Acc ±${settings.effectiveMaxAccuracyM().toInt()}m",
+                        text = stringResource(
+                            R.string.settings_profile_active_summary,
+                            settings.effectiveIntervalMs() / 1000L,
+                            settings.effectiveMinDistanceM().toInt(),
+                            settings.effectiveMaxAccuracyM().toInt()
+                        ),
                         fontSize = 11.sp,
                         color = VektorColors.Emerald
                     )
                     Text(
-                        text = "Custom Interval: ${customIntervalSliderSec.toInt()} s",
+                        text = stringResource(R.string.settings_custom_interval_fmt, customIntervalSliderSec.toInt()),
                         fontSize = 12.sp,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -235,7 +254,7 @@ fun SettingsScreen(
                         valueRange = 1f..60f
                     )
                     Text(
-                        text = "Custom Min Distance: ${customMinDistSliderM.toInt()} m",
+                        text = stringResource(R.string.settings_custom_min_dist_fmt, customMinDistSliderM.toInt()),
                         fontSize = 12.sp,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -255,7 +274,7 @@ fun SettingsScreen(
                         valueRange = 0f..100f
                     )
                     Text(
-                        text = "Custom Max Accuracy Gate: ±${maxAccSliderM.toInt()} m",
+                        text = stringResource(R.string.settings_custom_max_acc_fmt, maxAccSliderM.toInt()),
                         fontSize = 12.sp,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -281,20 +300,20 @@ fun SettingsScreen(
             item {
                 SettingsCard(title = stringResource(R.string.settings_section_filtering)) {
                     ToggleRow(
-                        title = "2D Kalman Coordinate Smoothing",
-                        subtitle = "Smooths multipath noise while preserving sharp corners",
+                        title = stringResource(R.string.settings_kalman_title),
+                        subtitle = stringResource(R.string.settings_kalman_desc),
                         checked = settings.kalmanFilterEnabled,
                         onCheckedChange = { scope.launch { settingsRepo.setKalmanFilterEnabled(it) } }
                     )
                     ToggleRow(
-                        title = "Anti-Drift Stationary Lock",
-                        subtitle = "Eliminates indoor GPS spiderwebs when stopped",
+                        title = stringResource(R.string.settings_antidrift_title),
+                        subtitle = stringResource(R.string.settings_antidrift_desc),
                         checked = settings.antiDriftEnabled,
                         onCheckedChange = { scope.launch { settingsRepo.setAntiDriftEnabled(it) } }
                     )
                     ToggleRow(
-                        title = "Barometer Altitude Fusion",
-                        subtitle = "GPS-calibrated hardware pressure sensor for accurate climb/grade",
+                        title = stringResource(R.string.settings_baro_title),
+                        subtitle = stringResource(R.string.settings_baro_desc),
                         checked = settings.barometerFusionEnabled,
                         onCheckedChange = { scope.launch { settingsRepo.setBarometerFusionEnabled(it) } }
                     )
@@ -305,31 +324,39 @@ fun SettingsScreen(
             item {
                 SettingsCard(title = stringResource(R.string.settings_section_automation)) {
                     ToggleRow(
-                        title = "Smart Auto-Pause",
-                        subtitle = "Throttle GPS when stationary > ${settings.autoPauseDelaySec}s",
+                        title = stringResource(R.string.settings_autopause_title),
+                        subtitle = stringResource(R.string.settings_autopause_desc, settings.autoPauseDelaySec),
                         checked = settings.autoPauseEnabled,
                         onCheckedChange = { scope.launch { settingsRepo.setAutoPause(it) } }
                     )
                     ToggleRow(
-                        title = "Low-Battery Protection Guard",
-                        subtitle = "Battery Saver at ${settings.lowBatterySaverPct}%, safe stop at ${settings.lowBatteryStopPct}%",
+                        title = stringResource(R.string.settings_lowbatt_title),
+                        subtitle = stringResource(
+                            R.string.settings_lowbatt_desc,
+                            settings.lowBatterySaverPct,
+                            settings.lowBatteryStopPct
+                        ),
                         checked = settings.lowBatteryGuardEnabled,
                         onCheckedChange = { scope.launch { settingsRepo.setLowBatteryGuard(it) } }
                     )
                     ToggleRow(
-                        title = "Geofence Arrival/Departure Alerts",
-                        subtitle = "Notify on entering/leaving Saved Places",
+                        title = stringResource(R.string.settings_geofence_title),
+                        subtitle = stringResource(R.string.settings_geofence_desc),
                         checked = settings.geofenceAlertsEnabled,
                         onCheckedChange = { scope.launch { settingsRepo.setGeofenceAlertsEnabled(it) } }
                     )
                     ToggleRow(
-                        title = "Auto-Resume After Reboot",
-                        subtitle = "Resume interrupted tracks cleanly on app launch",
+                        title = stringResource(R.string.settings_autoresume_title),
+                        subtitle = stringResource(R.string.settings_autoresume_desc),
                         checked = settings.autoResumeAfterBoot,
                         onCheckedChange = { scope.launch { settingsRepo.setAutoResumeAfterBoot(it) } }
                     )
                     Text(
-                        text = "Auto-Split Idle Gap: ${if (autoSplitSliderMin.toInt() == 0) "Off" else "${autoSplitSliderMin.toInt()} min"}",
+                        text = if (autoSplitSliderMin.toInt() == 0) {
+                            stringResource(R.string.settings_autosplit_off)
+                        } else {
+                            stringResource(R.string.settings_autosplit_min, autoSplitSliderMin.toInt())
+                        },
                         fontSize = 12.sp,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -344,18 +371,18 @@ fun SettingsScreen(
                 }
             }
 
-            // 3. Map, Privacy & Floating HUD
+            // 4. Map, Privacy & Floating HUD
             item {
                 SettingsCard(title = stringResource(R.string.settings_section_map_privacy)) {
                     ToggleRow(
-                        title = "Privacy Zone Redaction on Export",
-                        subtitle = "Strip coordinates inside Privacy Zones in GPX/KML/GeoJSON/Cards",
+                        title = stringResource(R.string.settings_privacy_export_title),
+                        subtitle = stringResource(R.string.settings_privacy_export_desc),
                         checked = settings.privacyRedactionOnExport,
                         onCheckedChange = { scope.launch { settingsRepo.setPrivacyRedactionOnExport(it) } }
                     )
                     ToggleRow(
-                        title = "Online Map Tiles (OSM / Dark / Topo)",
-                        subtitle = "Opt-in only; cached locally for offline reuse (${tileCacheBytes / 1024} KB cached)",
+                        title = stringResource(R.string.settings_online_tiles_title),
+                        subtitle = stringResource(R.string.settings_online_tiles_desc, tileCacheBytes / 1024),
                         checked = settings.onlineTilesAllowed,
                         onCheckedChange = { scope.launch { settingsRepo.setOnlineTilesAllowed(it) } }
                     )
@@ -364,7 +391,9 @@ fun SettingsScreen(
                             scope.launch {
                                 val freed = container.mapTileCacheManager.clearCache()
                                 tileCacheBytes = 0L
-                                snackbarHostState.showSnackbar("Cleared ${freed / 1024} KB of cached map tiles")
+                                snackbarHostState.showSnackbar(
+                                    context.getString(R.string.settings_tiles_cleared_snackbar, freed / 1024)
+                                )
                             }
                         },
                         modifier = Modifier.fillMaxWidth()
@@ -372,14 +401,18 @@ fun SettingsScreen(
                         Text(stringResource(R.string.settings_clear_tiles))
                     }
                     ToggleRow(
-                        title = "Floating Telemetry HUD Overlay",
-                        subtitle = if (overlayGranted) "Compact pill over maps/camera" else "Tap to grant Display Over Other Apps",
+                        title = stringResource(R.string.settings_hud_title),
+                        subtitle = if (overlayGranted) {
+                            stringResource(R.string.settings_hud_desc_granted)
+                        } else {
+                            stringResource(R.string.settings_hud_desc_grant)
+                        },
                         checked = settings.floatingHudEnabled,
                         onCheckedChange = { enabled ->
                             if (enabled && !overlayGranted) {
                                 val intent = Intent(
                                     Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
-                                    Uri.parse("package:${context.packageName}")
+                                    "package:${context.packageName}".toUri()
                                 )
                                 context.startActivity(intent)
                             } else {
@@ -389,8 +422,8 @@ fun SettingsScreen(
                     )
                     if (settings.floatingHudEnabled) {
                         ToggleRow(
-                            title = "Click-Through HUD (Non-Touchable)",
-                            subtitle = "Touches pass through HUD directly to apps underneath",
+                            title = stringResource(R.string.settings_hud_clickthrough_title),
+                            subtitle = stringResource(R.string.settings_hud_clickthrough_desc),
                             checked = settings.floatingHudClickThrough,
                             onCheckedChange = { scope.launch { settingsRepo.setFloatingHud(true, it) } }
                         )
@@ -398,10 +431,10 @@ fun SettingsScreen(
                 }
             }
 
-            // 4. Appearance, Units, Coordinates & Bilingual EN/LV Language
+            // 5. Appearance, Units, Coordinates & Bilingual EN/LV Language
             item {
                 SettingsCard(title = stringResource(R.string.settings_section_appearance)) {
-                    Text("Theme", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text(stringResource(R.string.settings_theme_label), fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     Row(
                         modifier = Modifier.horizontalScroll(rememberScrollState()),
                         horizontalArrangement = Arrangement.spacedBy(6.dp)
@@ -410,29 +443,29 @@ fun SettingsScreen(
                             FilterChip(
                                 selected = settings.themeMode == mode,
                                 onClick = { scope.launch { settingsRepo.setThemeMode(mode) } },
-                                label = { Text(mode.name.replace('_', ' '), fontSize = 11.sp) }
+                                label = { Text(stringResource(mode.labelRes()), fontSize = 11.sp) }
                             )
                         }
                     }
 
-                    Text("Units", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text(stringResource(R.string.settings_units_label), fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         UnitSystem.entries.forEach { u ->
                             FilterChip(
                                 selected = settings.unitSystem == u,
                                 onClick = { scope.launch { settingsRepo.setUnitSystem(u) } },
-                                label = { Text(u.name, fontSize = 11.sp) }
+                                label = { Text(stringResource(u.labelRes()), fontSize = 11.sp) }
                             )
                         }
                     }
 
-                    Text("Coordinate Format", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text(stringResource(R.string.settings_coord_format_label), fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         CoordinateFormat.entries.forEach { fmt ->
                             FilterChip(
                                 selected = settings.coordinateFormat == fmt,
                                 onClick = { scope.launch { settingsRepo.setCoordinateFormat(fmt) } },
-                                label = { Text(fmt.name.replace('_', ' '), fontSize = 11.sp) }
+                                label = { Text(stringResource(fmt.labelRes()), fontSize = 11.sp) }
                             )
                         }
                     }
@@ -443,10 +476,10 @@ fun SettingsScreen(
                         checked = settings.keepScreenOnLive,
                         onCheckedChange = { scope.launch { settingsRepo.setKeepScreenOnLive(it) } }
                     )
-                    Text("Language / Valoda", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text(stringResource(R.string.settings_language_label), fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         listOf(
-                            AppLanguage.SYSTEM to "System",
+                            AppLanguage.SYSTEM to stringResource(R.string.theme_system),
                             AppLanguage.ENGLISH to "English",
                             AppLanguage.LATVIAN to "Latviešu"
                         ).forEach { (lang, label) ->
@@ -455,6 +488,9 @@ fun SettingsScreen(
                                 onClick = {
                                     currentLanguage = lang
                                     AppLocaleManager.setLanguage(context, lang)
+                                    VektorLogTileService.requestTileSync(context)
+                                    AppShortcutsManager.refreshShortcuts(AppLocaleManager.wrapContext(context))
+                                    scope.launch { VektorLogGlanceWidget.updateAll(context) }
                                 },
                                 label = { Text(label, fontSize = 11.sp) }
                             )
@@ -463,7 +499,7 @@ fun SettingsScreen(
                 }
             }
 
-            // 5. Universal Import (GPX / KML / GeoJSON / VektorLog JSON / Google Maps Timeline) & Backup
+            // 6. Universal Import (GPX / KML / GeoJSON / VektorLog JSON / Google Maps Timeline) & Backup
             item {
                 SettingsCard(title = stringResource(R.string.settings_section_data)) {
                     Text(
@@ -474,9 +510,9 @@ fun SettingsScreen(
                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         listOf(
                             0 to stringResource(R.string.settings_retention_forever),
-                            30 to "30d",
-                            90 to "90d",
-                            365 to "365d"
+                            30 to stringResource(R.string.days_short_fmt, 30),
+                            90 to stringResource(R.string.days_short_fmt, 90),
+                            365 to stringResource(R.string.days_short_fmt, 365)
                         ).forEach { (days, label) ->
                             FilterChip(
                                 selected = settings.retentionDays == days,
@@ -514,21 +550,23 @@ fun SettingsScreen(
                 }
             }
 
-            // 6. Background Survival & Permissions Diagnostics
+            // 7. Background Survival & Permissions Diagnostics
             item {
                 SettingsCard(title = stringResource(R.string.settings_section_diagnostics)) {
-                    DiagnosticRow("Precise GPS Location", fineGranted)
-                    DiagnosticRow("Background Location (All the time)", bgGranted)
-                    DiagnosticRow("Unrestricted Battery (Doze Exempt)", batteryExempt)
-                    DiagnosticRow("Floating HUD Overlay Permission", overlayGranted)
+                    DiagnosticRow(stringResource(R.string.diag_precise_gps), fineGranted)
+                    DiagnosticRow(stringResource(R.string.diag_background_loc), bgGranted)
+                    DiagnosticRow(stringResource(R.string.diag_battery_unrestricted), batteryExempt)
+                    DiagnosticRow(stringResource(R.string.diag_overlay_perm), overlayGranted)
                     Spacer(Modifier.height(4.dp))
                     if (!batteryExempt) {
                         OutlinedButton(
                             onClick = {
-                                val intent = Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS).apply {
-                                    data = Uri.parse("package:${context.packageName}")
+                                val batterySettings = Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)
+                                val appDetails = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
+                                    data = "package:${context.packageName}".toUri()
                                 }
-                                runCatching { context.startActivity(intent) }
+                                runCatching { context.startActivity(batterySettings) }
+                                    .onFailure { runCatching { context.startActivity(appDetails) } }
                             },
                             modifier = Modifier.fillMaxWidth()
                         ) {
@@ -538,13 +576,13 @@ fun SettingsScreen(
                     OutlinedButton(
                         onClick = {
                             val intent = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
-                                data = Uri.parse("package:${context.packageName}")
+                                data = "package:${context.packageName}".toUri()
                             }
                             context.startActivity(intent)
                         },
                         modifier = Modifier.fillMaxWidth()
                     ) {
-                        Text("Open Android App Settings")
+                        Text(stringResource(R.string.settings_open_app_settings))
                     }
                 }
             }
@@ -594,10 +632,18 @@ private fun DiagnosticRow(label: String, ok: Boolean) {
     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
         Text(label, fontSize = 13.sp)
         Text(
-            text = if (ok) "OK" else "ACTION NEEDED",
+            text = if (ok) stringResource(R.string.diag_status_ok) else stringResource(R.string.diag_status_action),
             fontSize = 12.sp,
             fontWeight = FontWeight.Bold,
             color = if (ok) VektorColors.Emerald else VektorColors.Amber
         )
     }
+}
+
+private fun resolveDocumentDisplayName(context: Context, uri: Uri): String? {
+    return runCatching {
+        context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->
+            if (cursor.moveToFirst()) cursor.getString(0)?.takeIf { it.isNotBlank() } else null
+        }
+    }.getOrNull()
 }

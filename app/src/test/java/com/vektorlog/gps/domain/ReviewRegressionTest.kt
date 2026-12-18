@@ -9,12 +9,16 @@ import com.vektorlog.gps.data.model.PlaceCategory
 import com.vektorlog.gps.data.model.TrackingProfile
 import com.vektorlog.gps.data.model.TransportMode
 import com.vektorlog.gps.data.model.WaypointCategory
+import com.vektorlog.gps.service.LocationTrackerService
 import com.vektorlog.gps.util.RouteCardRenderer
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.io.ByteArrayInputStream
+import java.io.InputStream
+import java.time.Instant
 import kotlin.math.abs
 
 class ReviewRegressionTest {
@@ -326,5 +330,283 @@ class ReviewRegressionTest {
         gpsThread.join()
 
         assertTrue("Expected zero concurrency errors, got $errors", errors.isEmpty())
+    }
+
+    @Test
+    fun locationService_stickyRestartResumesExistingWithoutCreatingGhostTrack() {
+        // OS START_STICKY restart delivers intent == null -> must resume active track and never create a phantom track
+        val (stickyResume, stickyAllowNew) = LocationTrackerService.resolveStartCommandResumePolicy(
+            hasIntent = false,
+            extraResumeExisting = false
+        )
+        assertTrue("START_STICKY null intent must default resumeExisting=true", stickyResume)
+        assertFalse("START_STICKY null intent must not create phantom empty track if none active", stickyAllowNew)
+
+        // Explicit normal start from UI
+        val (normalResume, normalAllowNew) = LocationTrackerService.resolveStartCommandResumePolicy(
+            hasIntent = true,
+            extraResumeExisting = false
+        )
+        assertFalse(normalResume)
+        assertTrue(normalAllowNew)
+
+        // Explicit resume from recovery banner
+        val (explicitResume, explicitAllowNew) = LocationTrackerService.resolveStartCommandResumePolicy(
+            hasIntent = true,
+            extraResumeExisting = true
+        )
+        assertTrue(explicitResume)
+        assertTrue(explicitAllowNew)
+    }
+
+    @Test
+    fun locationService_providerPlannerPreventsCoarseOnlyAndGpsDisabledDeadlocks() {
+        // 1. Coarse-only permission on GPS-preferring profile (ULTRA_PRECISION / SPORT) -> MUST fall back to Fused/Network
+        val coarseFused = LocationTrackerService.buildProviderRegistrationPlan(
+            hasFinePermission = false,
+            gpsEnabled = true,
+            fusedAvailable = true,
+            networkEnabled = true,
+            preferGpsOnly = true,
+            baseIntervalMs = 1_000L,
+            baseMinDistanceM = 1f
+        )
+        assertFalse(coarseFused.useGps)
+        assertTrue("Coarse-only on preferGpsOnly must fall back to Fused", coarseFused.useFused)
+        assertEquals(1_000L, coarseFused.fusedIntervalMs)
+
+        val coarseNetworkOnly = LocationTrackerService.buildProviderRegistrationPlan(
+            hasFinePermission = false,
+            gpsEnabled = true,
+            fusedAvailable = false,
+            networkEnabled = true,
+            preferGpsOnly = true,
+            baseIntervalMs = 2_000L,
+            baseMinDistanceM = 3f
+        )
+        assertFalse(coarseNetworkOnly.useGps)
+        assertFalse(coarseNetworkOnly.useFused)
+        assertTrue("Coarse-only without Fused must fall back to Network", coarseNetworkOnly.useNetwork)
+        assertEquals(2_000L, coarseNetworkOnly.networkIntervalMs)
+
+        // 2. Fine permission but GPS provider disabled on preferGpsOnly -> MUST fall back
+        val gpsDisabled = LocationTrackerService.buildProviderRegistrationPlan(
+            hasFinePermission = true,
+            gpsEnabled = false,
+            fusedAvailable = true,
+            networkEnabled = true,
+            preferGpsOnly = true,
+            baseIntervalMs = 1_000L,
+            baseMinDistanceM = 1f
+        )
+        assertFalse(gpsDisabled.useGps)
+        assertTrue(gpsDisabled.useFused)
+
+        // 3. Fine permission + GPS enabled + preferGpsOnly -> pure GPS only
+        val pureGps = LocationTrackerService.buildProviderRegistrationPlan(
+            hasFinePermission = true,
+            gpsEnabled = true,
+            fusedAvailable = true,
+            networkEnabled = true,
+            preferGpsOnly = true,
+            baseIntervalMs = 1_000L,
+            baseMinDistanceM = 1f
+        )
+        assertTrue(pureGps.useGps)
+        assertFalse(pureGps.useFused)
+        assertFalse(pureGps.useNetwork)
+
+        // 4. Fine permission + GPS enabled + balanced profile -> GPS + throttled Fused
+        val balanced = LocationTrackerService.buildProviderRegistrationPlan(
+            hasFinePermission = true,
+            gpsEnabled = true,
+            fusedAvailable = true,
+            networkEnabled = true,
+            preferGpsOnly = false,
+            baseIntervalMs = 1_000L,
+            baseMinDistanceM = 5f
+        )
+        assertTrue(balanced.useGps)
+        assertTrue(balanced.useFused)
+        assertEquals(3_000L, balanced.fusedIntervalMs)
+    }
+
+    @Test
+    fun streamingImporter_parsesLargeGoogleTakeoutRecordsInBoundedBatchesWithoutFullStringAllocation() {
+        // Generate a synthetic 15+ MB multi-day Google Takeout Records.json stream (30 days x 1,000 points = 30,000 points)
+        // with bloated nested activity/wifiScan objects, mixed timestamp formats, escaped quotes, and invalid coords.
+        val days = 30
+        val pointsPerDay = 1_000
+        val totalValidPoints = days * pointsPerDay
+        val startEpochMs = Instant.parse("2025-01-01T08:00:00Z").toEpochMilli()
+
+        // Synthetic InputStream emitting JSON chunks on the fly (never allocates the ~15 MB JSON in heap)
+        val syntheticStream = object : InputStream() {
+            private var phase = 0 // 0 = header, 1 = records, 2 = invalid record, 3 = footer, 4 = EOF
+            private var recIndex = 0
+            private var currentBuf = ByteArray(0)
+            private var pos = 0
+
+            private fun refill(): Boolean {
+                pos = 0
+                when (phase) {
+                    0 -> {
+                        // Include UTF-8 BOM + >16 KB preamble metadata before "locations" to test streaming past peek window
+                        val padding = "x".repeat(18_000)
+                        val header = "\uFEFF{\"metadata\":{\"note\":\"escaped \\\"quote\\\" $padding\"},\"locations\":["
+                        currentBuf = header.toByteArray(Charsets.UTF_8)
+                        phase = 1
+                        return true
+                    }
+                    1 -> {
+                        if (recIndex >= totalValidPoints) {
+                            // Inject an invalid-coordinate entry to ensure it is filtered out cleanly
+                            currentBuf = ",{\"latitudeE7\":999000000,\"longitudeE7\":241052000,\"timestampMs\":\"1735718400000\"}".toByteArray(Charsets.UTF_8)
+                            phase = 2
+                            return true
+                        }
+                        val day = recIndex / pointsPerDay
+                        val idxInDay = recIndex % pointsPerDay
+                        val tsMs = startEpochMs + day * 86_400_000L + idxInDay * 10_000L
+                        val latE7 = 569496000L + idxInDay * 10L
+                        val lonE7 = 241052000L + day * 500L
+                        val comma = if (recIndex == 0) "" else ","
+                        // Alternate legacy numeric/string timestampMs and modern ISO timestamp, plus bloated nested arrays
+                        val tsField = if (recIndex % 2 == 0) {
+                            "\"timestamp\":\"${Instant.ofEpochMilli(tsMs)}\""
+                        } else {
+                            "\"timestampMs\":\"$tsMs\""
+                        }
+                        val record = "$comma{\"latitudeE7\":$latE7,\"longitudeE7\":$lonE7,$tsField," +
+                            "\"accuracy\":9,\"altitude\":18,\"velocity\":4.5," +
+                            "\"deviceTag\":12345,\"source\":\"GPS\"," +
+                            "\"activity\":[{\"timestamp\":\"2025-01-01T08:00:00Z\",\"activity\":[{\"type\":\"ON_FOOT\",\"confidence\":92},{\"type\":\"IN_VEHICLE\",\"confidence\":4}]}]," +
+                            "\"locationMetadata\":[{\"wifiScan\":{\"accessPoints\":[{\"mac\":111,\"strength\":-65},{\"mac\":222,\"strength\":-70}]}}]}"
+                        currentBuf = record.toByteArray(Charsets.UTF_8)
+                        recIndex++
+                        return true
+                    }
+                    2 -> {
+                        currentBuf = "]}".toByteArray(Charsets.UTF_8)
+                        phase = 3
+                        return true
+                    }
+                    else -> {
+                        phase = 4
+                        return false
+                    }
+                }
+            }
+
+            override fun read(): Int {
+                while (pos >= currentBuf.size) {
+                    if (!refill()) return -1
+                }
+                return currentBuf[pos++].toInt() and 0xFF
+            }
+
+            override fun read(b: ByteArray, off: Int, len: Int): Int {
+                if (len == 0) return 0
+                while (pos >= currentBuf.size) {
+                    if (!refill()) return -1
+                }
+                val toCopy = minOf(len, currentBuf.size - pos)
+                System.arraycopy(currentBuf, pos, b, off, toCopy)
+                pos += toCopy
+                return toCopy
+            }
+        }
+
+        var batchCalls = 0
+        var maxPointsInSingleBatch = 0
+        val receivedTrackNames = mutableListOf<String>()
+        var receivedPoints = 0
+        var firstLat = 0.0
+
+        val summary = TrackImporter.importStreamBatchedSync(
+            inputStream = syntheticStream,
+            fallbackName = "Records.json",
+            maxBufferedPoints = 5_000,
+            onTrackBatch = { bundles ->
+                batchCalls++
+                val batchPts = bundles.sumOf { it.points.size }
+                if (batchPts > maxPointsInSingleBatch) maxPointsInSingleBatch = batchPts
+                if (firstLat == 0.0) firstLat = bundles.first().points.first().latitude
+                receivedTrackNames.addAll(bundles.map { it.track.name })
+                receivedPoints += batchPts
+            }
+        )
+
+        assertEquals("GOOGLE_TIMELINE", summary.sourceFormat)
+        assertEquals(days, summary.tracksCount)
+        assertEquals(totalValidPoints, summary.pointsCount)
+        assertEquals(totalValidPoints, receivedPoints)
+        assertEquals(days, receivedTrackNames.toSet().size) // Zero split days in chronological stream!
+        assertTrue("Expected bounded multi-batch flushing (>=5 batches), got $batchCalls", batchCalls >= 5)
+        assertTrue("Peak points per batch ($maxPointsInSingleBatch) should stay <= 5000", maxPointsInSingleBatch <= 5_000)
+        assertEquals(56.9496, firstLat, 1e-4)
+    }
+
+    @Test
+    fun streamingImporter_handlesModernSemanticSegmentsOutOfOrderKeysAndEdgeCases() {
+        // Key order intentionally reversed: timelinePath & visit BEFORE startTime/endTime
+        val modern = """
+            {
+              "semanticSegments": [
+                {
+                  "timelinePath": [
+                    { "point": "56.9496°, 24.1052°" },
+                    { "point": "geo:56.9550,24.1150", "time": "2026-08-10T09:15:00Z" }
+                  ],
+                  "visit": {
+                    "topCandidate": {
+                      "placeLocation": { "latLng": "56.9550°, 24.1150°" },
+                      "semanticType": "HOME"
+                    }
+                  },
+                  "startTime": "2026-08-10T09:00:00Z",
+                  "endTime": "2026-08-10T09:30:00Z"
+                }
+              ],
+              "rawSignals": [
+                {
+                  "wifiScan": { "devices": [1, 2, 3] },
+                  "position": {
+                    "LatLng": "56.9600°, 24.1200°",
+                    "timestamp": "2026-08-10T09:40:00Z",
+                    "altitudeMeters": 22.5,
+                    "accuracyMeters": 6.0,
+                    "speedMetersPerSecond": 3.5
+                  }
+                }
+              ]
+            }
+        """.trimIndent()
+
+        val res = TrackImporter.importStream(ByteArrayInputStream(modern.toByteArray(Charsets.UTF_8)))
+        assertEquals("GOOGLE_TIMELINE", res.sourceFormat)
+        assertEquals(1, res.tracks.size)
+        assertEquals(3, res.tracks.first().points.size)
+        assertEquals(1, res.waypoints.size)
+        assertEquals("HOME", res.waypoints.first().title)
+
+        // Malformed JSON -> JSON_ERROR cleanly
+        val badJson = TrackImporter.importStream(ByteArrayInputStream("{ \"locations\": [ { broken".toByteArray()))
+        assertEquals("JSON_ERROR", badJson.sourceFormat)
+        assertTrue(badJson.warnings.isNotEmpty())
+
+        // Empty stream -> EMPTY cleanly
+        val emptyRes = TrackImporter.importStream(ByteArrayInputStream(ByteArray(0)))
+        assertEquals("EMPTY", emptyRes.sourceFormat)
+
+        // Unknown JSON schema -> JSON_UNKNOWN cleanly
+        val unknownRes = TrackImporter.importStream(ByteArrayInputStream("{\"hello\":\"world\"}".toByteArray()))
+        assertEquals("JSON_UNKNOWN", unknownRes.sourceFormat)
+
+        // Deeply nested skipped container must not overflow stack
+        val deepNested = "{\"deep\":" + "[".repeat(200) + "1" + "]".repeat(200) + ",\"locations\":[{\"latitudeE7\":569496000,\"longitudeE7\":241052000,\"timestamp\":\"2026-08-10T10:00:00Z\"}]}"
+        val deepRes = TrackImporter.importStream(ByteArrayInputStream(deepNested.toByteArray()))
+        assertEquals("GOOGLE_TIMELINE", deepRes.sourceFormat)
+        assertEquals(1, deepRes.tracks.size)
     }
 }

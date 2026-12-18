@@ -2,9 +2,9 @@ package com.vektorlog.gps.ui.onboarding
 
 import android.Manifest
 import android.content.Intent
-import android.net.Uri
 import android.os.Build
 import android.provider.Settings
+import androidx.core.net.toUri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
@@ -42,6 +42,7 @@ import com.vektorlog.gps.data.model.AppThemeMode
 import com.vektorlog.gps.data.model.TrackingProfile
 import com.vektorlog.gps.data.model.UnitSystem
 import com.vektorlog.gps.data.prefs.VektorLogSettings
+import com.vektorlog.gps.ui.labelRes
 import com.vektorlog.gps.ui.theme.VektorColors
 import kotlinx.coroutines.launch
 
@@ -91,11 +92,11 @@ fun OnboardingScreen(
                         shape = RoundedCornerShape(16.dp)
                     ) {
                         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                            Text("• Multi-constellation GNSS Skyplot & Dual-Band L5", style = MaterialTheme.typography.bodyMedium)
-                            Text("• 2D Kalman Anti-Drift + Barometric Altimeter", style = MaterialTheme.typography.bodyMedium)
-                            Text("• Daily Semantic Timeline (Trips & Stays)", style = MaterialTheme.typography.bodyMedium)
-                            Text("• Heatmap, Fog of War & 1×–60× Route Replay", style = MaterialTheme.typography.bodyMedium)
-                            Text("• Privacy Zones + GPX/KML/GeoJSON/Google Timeline Import", style = MaterialTheme.typography.bodyMedium)
+                            Text(stringResource(R.string.onboarding_bullet_1), style = MaterialTheme.typography.bodyMedium)
+                            Text(stringResource(R.string.onboarding_bullet_2), style = MaterialTheme.typography.bodyMedium)
+                            Text(stringResource(R.string.onboarding_bullet_3), style = MaterialTheme.typography.bodyMedium)
+                            Text(stringResource(R.string.onboarding_bullet_4), style = MaterialTheme.typography.bodyMedium)
+                            Text(stringResource(R.string.onboarding_bullet_5), style = MaterialTheme.typography.bodyMedium)
                         }
                     }
                 }
@@ -127,10 +128,12 @@ fun OnboardingScreen(
                     }
                     OutlinedButton(
                         onClick = {
-                            val intent = Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS).apply {
-                                data = Uri.parse("package:${context.packageName}")
+                            val batterySettings = Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)
+                            val appDetails = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
+                                data = "package:${context.packageName}".toUri()
                             }
-                            runCatching { context.startActivity(intent) }
+                            runCatching { context.startActivity(batterySettings) }
+                                .onFailure { runCatching { context.startActivity(appDetails) } }
                         },
                         modifier = Modifier.fillMaxWidth()
                     ) {
@@ -149,12 +152,12 @@ fun OnboardingScreen(
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
 
-                    Text("Default Profile", fontWeight = FontWeight.SemiBold)
+                    Text(stringResource(R.string.onboarding_default_profile), fontWeight = FontWeight.SemiBold)
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         listOf(
-                            TrackingProfile.ULTRA_PRECISION to "Ultra 1s",
-                            TrackingProfile.BALANCED_SMART to "Smart 5s",
-                            TrackingProfile.TIMELINE_PASSIVE to "Timeline"
+                            TrackingProfile.ULTRA_PRECISION to stringResource(R.string.profile_ultra),
+                            TrackingProfile.BALANCED_SMART to stringResource(R.string.profile_smart),
+                            TrackingProfile.TIMELINE_PASSIVE to stringResource(R.string.profile_timeline_short)
                         ).forEach { (p, lbl) ->
                             FilterChip(
                                 selected = settings.trackingProfile == p,
@@ -164,28 +167,28 @@ fun OnboardingScreen(
                         }
                     }
 
-                    Text("Units", fontWeight = FontWeight.SemiBold)
+                    Text(stringResource(R.string.settings_units_label), fontWeight = FontWeight.SemiBold)
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         UnitSystem.entries.forEach { u ->
                             FilterChip(
                                 selected = settings.unitSystem == u,
                                 onClick = { scope.launch { container.settingsRepository.setUnitSystem(u) } },
-                                label = { Text(u.name) }
+                                label = { Text(stringResource(u.labelRes())) }
                             )
                         }
                     }
 
-                    Text("Theme", fontWeight = FontWeight.SemiBold)
+                    Text(stringResource(R.string.settings_theme_label), fontWeight = FontWeight.SemiBold)
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         listOf(
-                            AppThemeMode.OLED_BLACK to "OLED",
-                            AppThemeMode.DARK to "Dark",
-                            AppThemeMode.LIGHT to "Light"
-                        ).forEach { (t, lbl) ->
+                            AppThemeMode.OLED_BLACK,
+                            AppThemeMode.DARK,
+                            AppThemeMode.LIGHT
+                        ).forEach { t ->
                             FilterChip(
                                 selected = settings.themeMode == t,
                                 onClick = { scope.launch { container.settingsRepository.setThemeMode(t) } },
-                                label = { Text(lbl) }
+                                label = { Text(stringResource(t.labelRes())) }
                             )
                         }
                     }
@@ -202,7 +205,7 @@ fun OnboardingScreen(
                     onClick = { step-- },
                     modifier = Modifier.weight(1f)
                 ) {
-                    Text("Back")
+                    Text(stringResource(R.string.action_back))
                 }
             }
             Button(

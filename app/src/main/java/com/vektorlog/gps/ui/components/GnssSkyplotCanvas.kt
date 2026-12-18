@@ -19,13 +19,14 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.vektorlog.gps.R
 import com.vektorlog.gps.data.model.GnssConstellation
 import com.vektorlog.gps.data.model.GnssSnapshot
 import com.vektorlog.gps.ui.theme.VektorColors
-import java.util.Locale
 import kotlin.math.cos
 import kotlin.math.min
 import kotlin.math.sin
@@ -91,24 +92,24 @@ fun GnssSkyplotView(
                 verticalArrangement = Arrangement.spacedBy(5.dp)
             ) {
                 Text(
-                    text = "Grade ${snapshot.qualityGrade} • ${snapshot.usedInFix}/${snapshot.totalVisible} sats",
+                    text = stringResource(R.string.gnss_grade_sats, snapshot.qualityGrade, snapshot.usedInFix, snapshot.totalVisible),
                     style = MaterialTheme.typography.titleSmall,
                     fontWeight = FontWeight.Bold,
                     color = VektorColors.Cyan
                 )
                 Text(
-                    text = "Avg C/N0: ${String.format(Locale.US, "%.1f", snapshot.avgCn0DbHz)} dB-Hz",
+                    text = stringResource(R.string.gnss_avg_cn0, snapshot.avgCn0DbHz),
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
                 Text(
-                    text = "Dual-Band L5/E5a: ${snapshot.l5DualBandCount} locked",
+                    text = stringResource(R.string.gnss_dual_band_l5, snapshot.l5DualBandCount),
                     style = MaterialTheme.typography.bodySmall,
                     color = if (snapshot.l5DualBandCount > 0) VektorColors.Emerald else MaterialTheme.colorScheme.onSurfaceVariant
                 )
                 if (snapshot.ttffMs != null) {
                     Text(
-                        text = "TTFF: ${String.format(Locale.US, "%.1f", snapshot.ttffMs / 1000f)}s",
+                        text = stringResource(R.string.gnss_ttff, snapshot.ttffMs / 1000f),
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )

@@ -86,4 +86,43 @@ class GeoMathTest {
         assertEquals(56.5, b!!.centerLat, 1e-6)
         assertEquals(24.5, b.centerLon, 1e-6)
     }
+
+    @Test
+    fun fitBoundsViewport_accountsForHighLatitudeWebMercatorScalingWithoutClipping() {
+        // Identical 1.0 deg north-south tall track at equator vs Latvia (~57°N) vs Arctic (~70°N)
+        val equatorBounds = GeoBounds(minLat = -0.5, maxLat = 0.5, minLon = 24.0, maxLon = 24.1)
+        val latviaBounds = GeoBounds(minLat = 56.5, maxLat = 57.5, minLon = 24.0, maxLon = 24.1)
+        val arcticBounds = GeoBounds(minLat = 69.5, maxLat = 70.5, minLon = 18.9, maxLon = 19.0)
+
+        val eqFit = GeoMath.fitBoundsViewport(equatorBounds, viewportWidthPx = 1080.0, viewportHeightPx = 750.0)
+        val lvFit = GeoMath.fitBoundsViewport(latviaBounds, viewportWidthPx = 1080.0, viewportHeightPx = 750.0)
+        val arFit = GeoMath.fitBoundsViewport(arcticBounds, viewportWidthPx = 1080.0, viewportHeightPx = 750.0)
+
+        // Higher latitude stretches Mercator Y by 1/cos(lat), so zoom MUST decrease monotonically
+        assertTrue("Latvia fit zoom (${lvFit.zoom}) must be lower than equator (${eqFit.zoom})", lvFit.zoom < eqFit.zoom - 0.7)
+        assertTrue("Arctic fit zoom (${arFit.zoom}) must be lower than Latvia (${lvFit.zoom})", arFit.zoom < lvFit.zoom - 0.5)
+
+        // Verify all corners project strictly inside the 1080x750 canvas with padding margin
+        for ((bounds, fit) in listOf(latviaBounds to lvFit, arcticBounds to arFit)) {
+            val worldPx = 256.0 * Math.pow(2.0, fit.zoom)
+            val centerN = GeoMath.latLonToNormalized(fit.centerLat, fit.centerLon)
+            val corners = listOf(
+                GeoPoint(bounds.maxLat, bounds.minLon),
+                GeoPoint(bounds.minLat, bounds.maxLon)
+            )
+            for (c in corners) {
+                val n = GeoMath.latLonToNormalized(c.latitude, c.longitude)
+                val sx = (n.x - centerN.x) * worldPx + 1080.0 / 2.0
+                val sy = (n.y - centerN.y) * worldPx + 750.0 / 2.0
+                assertTrue("Corner X=$sx clipped outside [0, 1080]", sx in 20.0..1060.0)
+                assertTrue("Corner Y=$sy clipped outside [0, 750]", sy in 20.0..730.0)
+            }
+        }
+
+        // Single-point degenerate bounds must not produce NaN/Infinity
+        val singlePt = GeoMath.fitBoundsViewport(GeoBounds(56.9496, 56.9496, 24.1052, 24.1052))
+        assertTrue(singlePt.zoom.isFinite() && singlePt.zoom <= 17.5)
+        assertEquals(56.9496, singlePt.centerLat, 1e-4)
+        assertEquals(24.1052, singlePt.centerLon, 1e-4)
+    }
 }

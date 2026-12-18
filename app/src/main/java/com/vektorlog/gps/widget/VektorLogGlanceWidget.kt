@@ -35,6 +35,7 @@ import com.vektorlog.gps.VektorLogApp
 import com.vektorlog.gps.data.model.TrackingState
 import com.vektorlog.gps.data.model.UnitSystem
 import com.vektorlog.gps.service.LocationTrackerService
+import com.vektorlog.gps.util.AppLocaleManager
 import com.vektorlog.gps.util.FormatUtils
 
 class ToggleTrackingWidgetAction : ActionCallback {
@@ -66,18 +67,19 @@ class VektorLogGlanceWidget : GlanceAppWidget() {
         val telemetry = repo?.liveTelemetry?.value
         val sats = repo?.gnssSnapshot?.value?.usedInFix ?: 0
 
+        val l10n = AppLocaleManager.wrapContext(context)
         val stateText = when (state) {
-            TrackingState.RECORDING -> context.getString(R.string.status_recording)
-            TrackingState.PAUSED -> context.getString(R.string.status_paused)
-            TrackingState.AUTO_PAUSED -> context.getString(R.string.status_auto_paused)
-            TrackingState.IDLE -> context.getString(R.string.status_ready)
+            TrackingState.RECORDING -> l10n.getString(R.string.status_recording)
+            TrackingState.PAUSED -> l10n.getString(R.string.status_paused)
+            TrackingState.AUTO_PAUSED -> l10n.getString(R.string.status_auto_paused)
+            TrackingState.IDLE -> l10n.getString(R.string.status_ready)
         }
         val toggleLabel = when (state) {
-            TrackingState.RECORDING, TrackingState.AUTO_PAUSED -> context.getString(R.string.action_pause).uppercase()
-            TrackingState.PAUSED -> context.getString(R.string.action_resume).uppercase()
-            TrackingState.IDLE -> context.getString(R.string.action_start).uppercase()
+            TrackingState.RECORDING, TrackingState.AUTO_PAUSED -> l10n.getString(R.string.action_pause).uppercase()
+            TrackingState.PAUSED -> l10n.getString(R.string.action_resume).uppercase()
+            TrackingState.IDLE -> l10n.getString(R.string.action_start).uppercase()
         }
-        val pinLabel = context.getString(R.string.action_pin).uppercase()
+        val pinLabel = l10n.getString(R.string.action_pin).uppercase()
 
         provideContent {
             val bg = ColorProvider(Color(0xFF060B10))

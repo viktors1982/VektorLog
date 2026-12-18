@@ -88,8 +88,16 @@ object AppLocaleManager {
             .getString(KEY_LANGUAGE_TAG, "")
         val language = AppLanguage.fromLanguageTag(savedTag)
         if (language == AppLanguage.SYSTEM) {
-            Locale.setDefault(resolveSystemLocale())
-            return base
+            val sysLocale = resolveSystemLocale()
+            Locale.setDefault(sysLocale)
+            val currentLocales = base.resources.configuration.locales
+            if (!currentLocales.isEmpty && currentLocales[0] == sysLocale) {
+                return base
+            }
+            val config = Configuration(base.resources.configuration)
+            config.setLocale(sysLocale)
+            config.setLocales(LocaleList(sysLocale))
+            return base.createConfigurationContext(config)
         }
         val locale = Locale.forLanguageTag(language.tag)
         Locale.setDefault(locale)

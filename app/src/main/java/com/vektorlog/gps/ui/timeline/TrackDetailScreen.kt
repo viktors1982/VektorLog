@@ -54,9 +54,11 @@ import androidx.compose.runtime.setValue
 import kotlin.math.abs
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.FileProvider
@@ -73,6 +75,7 @@ import com.vektorlog.gps.ui.components.GradeDistributionBar
 import com.vektorlog.gps.ui.components.MapViewportState
 import com.vektorlog.gps.ui.components.TelemetryLineChart
 import com.vektorlog.gps.ui.components.VektorMapCanvas
+import com.vektorlog.gps.ui.labelRes
 import com.vektorlog.gps.ui.theme.VektorColors
 import com.vektorlog.gps.util.FormatUtils
 import com.vektorlog.gps.util.RouteCardRenderer
@@ -81,8 +84,6 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
-import kotlin.math.ln
-import kotlin.math.max
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -106,6 +107,7 @@ fun TrackDetailScreen(
     }
 
     var viewport by remember { mutableStateOf(MapViewportState()) }
+    var mapSizePx by remember { mutableStateOf(IntSize.Zero) }
     var fittedForTrack by remember(trackId) { mutableStateOf(false) }
     var colorMode by remember { mutableStateOf(TrackColorMode.SPEED) }
     var playbackPlaying by remember { mutableStateOf(false) }
@@ -121,14 +123,19 @@ fun TrackDetailScreen(
     var editTags by remember { mutableStateOf("") }
     var editMode by remember { mutableStateOf(TransportMode.UNKNOWN) }
 
-    LaunchedEffect(trackId, points.size) {
-        if (points.isNotEmpty() && !fittedForTrack) {
+    LaunchedEffect(trackId, points.size, mapSizePx) {
+        if (points.isNotEmpty() && !fittedForTrack && mapSizePx.width > 0 && mapSizePx.height > 0) {
             val bounds = GeoMath.computeBounds(points.map { GeoPoint(it.latitude, it.longitude) })
             if (bounds != null) {
-                val latSpan = max(0.001, bounds.maxLat - bounds.minLat)
-                val lonSpan = max(0.001, bounds.maxLon - bounds.minLon)
-                val z = (ln(360.0 / max(latSpan, lonSpan)) / ln(2.0) - 0.8).coerceIn(3.0, 17.5)
-                viewport = MapViewportState(bounds.centerLat, bounds.centerLon, z)
+                val fitted = GeoMath.fitBoundsViewport(
+                    bounds = bounds,
+                    viewportWidthPx = mapSizePx.width.toDouble(),
+                    viewportHeightPx = mapSizePx.height.toDouble(),
+                    paddingFraction = 0.78,
+                    minZoom = 2.0,
+                    maxZoom = 17.5
+                )
+                viewport = MapViewportState(fitted.centerLat, fitted.centerLon, fitted.zoom)
                 fittedForTrack = true
             }
         }
@@ -163,9 +170,11 @@ fun TrackDetailScreen(
                 putExtra(Intent.EXTRA_STREAM, uri)
                 addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
             }
-            context.startActivity(Intent.createChooser(intent, "Export ${payload.fileName}"))
+            context.startActivity(Intent.createChooser(intent, context.getString(R.string.track_export_chooser, payload.fileName)))
             if (payload.redactedPoints > 0) {
-                snackbarHostState.showSnackbar("Redacted ${payload.redactedPoints} pts inside Privacy Zones")
+                snackbarHostState.showSnackbar(
+                    context.getString(R.string.track_export_redacted_snackbar, payload.redactedPoints)
+                )
             }
         }
     }
@@ -190,7 +199,7 @@ fun TrackDetailScreen(
                 putExtra(Intent.EXTRA_STREAM, uri)
                 addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
             }
-            context.startActivity(Intent.createChooser(intent, "Share Route Card"))
+            context.startActivity(Intent.createChooser(intent, context.getString(R.string.action_share_card)))
         }
     }
 
@@ -198,10 +207,10 @@ fun TrackDetailScreen(
         snackbarHost = { SnackbarHost(snackbarHostState) },
         topBar = {
             TopAppBar(
-                title = { Text(track?.name ?: "Track Detail", maxLines = 1) },
+                title = { Text(track?.name ?: stringResource(R.string.track_detail_title), maxLines = 1) },
                 navigationIcon = {
                     IconButton(onClick = onBack) {
-                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
+                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = stringResource(R.string.action_back))
                     }
                 },
                 actions = {
@@ -214,7 +223,7 @@ fun TrackDetailScreen(
                             showEditDialog = true
                         }
                     }) {
-                        Icon(Icons.Default.Edit, contentDescription = "Edit")
+                        Icon(Icons.Default.Edit, contentDescription = stringResource(R.string.action_edit))
                     }
                     IconButton(onClick = { showDeleteConfirm = true }) {
                         Icon(Icons.Default.Delete, contentDescription = stringResource(R.string.action_delete), tint = VektorColors.Coral)
@@ -252,6 +261,7 @@ fun TrackDetailScreen(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .height(250.dp)
+                                .onSizeChanged { mapSizePx = it }
                         )
                         if (points.size >= 2) {
                             Column(Modifier.padding(12.dp)) {
@@ -301,7 +311,7 @@ fun TrackDetailScreen(
                                         FilterChip(
                                             selected = colorMode == m,
                                             onClick = { colorMode = m },
-                                            label = { Text(m.name, fontSize = 10.sp) }
+                                            label = { Text(stringResource(m.labelRes()), fontSize = 10.sp) }
                                         )
                                     }
                                 }
@@ -321,25 +331,25 @@ fun TrackDetailScreen(
                     Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Text(stringResource(R.string.track_detail_analytics), fontWeight = FontWeight.Bold)
                         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                            StatCol("Distance", FormatUtils.formatDistance(analytics.distanceMeters, settings.unitSystem))
-                            StatCol("Total", FormatUtils.formatDuration(analytics.totalDurationMs))
-                            StatCol("Moving", FormatUtils.formatDuration(analytics.movingDurationMs))
+                            StatCol(stringResource(R.string.live_distance), FormatUtils.formatDistance(analytics.distanceMeters, settings.unitSystem))
+                            StatCol(stringResource(R.string.track_stat_total), FormatUtils.formatDuration(analytics.totalDurationMs))
+                            StatCol(stringResource(R.string.track_stat_moving), FormatUtils.formatDuration(analytics.movingDurationMs))
                         }
                         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                            StatCol("Avg Speed", FormatUtils.formatSpeed(analytics.avgSpeedMovingMps, settings.unitSystem))
-                            StatCol("Max Speed", FormatUtils.formatSpeed(analytics.maxSpeedMps, settings.unitSystem))
-                            StatCol("Pace", FormatUtils.formatPace(analytics.avgSpeedMovingMps, settings.unitSystem))
+                            StatCol(stringResource(R.string.live_avg_speed), FormatUtils.formatSpeed(analytics.avgSpeedMovingMps, settings.unitSystem))
+                            StatCol(stringResource(R.string.live_max_speed), FormatUtils.formatSpeed(analytics.maxSpeedMps, settings.unitSystem))
+                            StatCol(stringResource(R.string.track_stat_pace), FormatUtils.formatPace(analytics.avgSpeedMovingMps, settings.unitSystem))
                         }
                         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                            StatCol("Climb", "+${FormatUtils.formatAltitude(analytics.elevationGainM, settings.unitSystem)}")
-                            StatCol("Descent", "-${FormatUtils.formatAltitude(analytics.elevationLossM, settings.unitSystem)}")
+                            StatCol(stringResource(R.string.live_elev_gain), "+${FormatUtils.formatAltitude(analytics.elevationGainM, settings.unitSystem)}")
+                            StatCol(stringResource(R.string.track_stat_descent), "-${FormatUtils.formatAltitude(analytics.elevationLossM, settings.unitSystem)}")
                             StatCol(
-                                "Battery",
+                                stringResource(R.string.live_battery),
                                 analytics.batteryDrainedPct?.let { "-$it%" } ?: "—"
                             )
                         }
                         Spacer(Modifier.height(4.dp))
-                        Text("Slope Grade Distribution", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Text(stringResource(R.string.track_grade_distribution), fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         GradeDistributionBar(analytics.gradeDistribution)
                     }
                 }
@@ -357,14 +367,23 @@ fun TrackDetailScreen(
                             TelemetryLineChart(
                                 values = points.map { it.speedMps },
                                 lineColor = VektorColors.Cyan,
-                                minLabel = "Speed Profile",
-                                maxLabel = "Peak ${FormatUtils.formatSpeed(analytics.maxSpeedMps, settings.unitSystem)}"
+                                minLabel = stringResource(R.string.track_chart_speed),
+                                maxLabel = stringResource(
+                                    R.string.track_chart_peak_fmt,
+                                    FormatUtils.formatSpeed(analytics.maxSpeedMps, settings.unitSystem)
+                                )
                             )
                             TelemetryLineChart(
                                 values = points.map { it.altitudeM.toFloat() },
                                 lineColor = VektorColors.Emerald,
-                                minLabel = "Elevation (${FormatUtils.formatAltitude(analytics.minAltitudeM, settings.unitSystem)})",
-                                maxLabel = "Peak ${FormatUtils.formatAltitude(analytics.maxAltitudeM, settings.unitSystem)}"
+                                minLabel = stringResource(
+                                    R.string.track_chart_elevation_fmt,
+                                    FormatUtils.formatAltitude(analytics.minAltitudeM, settings.unitSystem)
+                                ),
+                                maxLabel = stringResource(
+                                    R.string.track_chart_peak_fmt,
+                                    FormatUtils.formatAltitude(analytics.maxAltitudeM, settings.unitSystem)
+                                )
                             )
                         }
                     }
@@ -411,7 +430,7 @@ fun TrackDetailScreen(
                     shape = RoundedCornerShape(16.dp)
                 ) {
                     Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Text("${stringResource(R.string.action_export)} & Share", fontWeight = FontWeight.Bold)
+                        Text(stringResource(R.string.track_export_share_title), fontWeight = FontWeight.Bold)
                         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                             listOf("GPX", "KML", "GeoJSON", "CSV").forEach { fmt ->
                                 OutlinedButton(
@@ -452,7 +471,9 @@ fun TrackDetailScreen(
                             onClick = {
                                 scope.launch {
                                     val removed = repo.simplifyTrack(trackId, 5.0)
-                                    snackbarHostState.showSnackbar("Simplified track: removed $removed redundant points")
+                                    snackbarHostState.showSnackbar(
+                                        context.getString(R.string.track_snackbar_simplified, removed)
+                                    )
                                 }
                             },
                             modifier = Modifier.fillMaxWidth()
@@ -463,7 +484,9 @@ fun TrackDetailScreen(
                             onClick = {
                                 scope.launch {
                                     val removed = repo.cleanTrackOutliers(trackId)
-                                    snackbarHostState.showSnackbar("Outlier cleanup: removed $removed glitch spikes")
+                                    snackbarHostState.showSnackbar(
+                                        context.getString(R.string.track_snackbar_outliers, removed)
+                                    )
                                 }
                             },
                             modifier = Modifier.fillMaxWidth()
@@ -491,7 +514,9 @@ fun TrackDetailScreen(
                                         val secondId = repo.splitTrackAtFraction(trackId, frac)
                                         if (secondId != null) {
                                             fittedForTrack = false
-                                            snackbarHostState.showSnackbar("Split at ${(frac * 100).toInt()}% (Part 2 created)")
+                                            snackbarHostState.showSnackbar(
+                                                context.getString(R.string.track_snackbar_split, (frac * 100).toInt())
+                                            )
                                         }
                                     }
                                 },
@@ -509,26 +534,26 @@ fun TrackDetailScreen(
     if (showEditDialog) {
         AlertDialog(
             onDismissRequest = { showEditDialog = false },
-            title = { Text("Edit Track") },
+            title = { Text(stringResource(R.string.track_edit_dialog_title)) },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     OutlinedTextField(
                         value = editName,
                         onValueChange = { editName = it },
-                        label = { Text("Track Name") },
+                        label = { Text(stringResource(R.string.track_edit_name_label)) },
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth()
                     )
                     OutlinedTextField(
                         value = editNotes,
                         onValueChange = { editNotes = it },
-                        label = { Text("Notes") },
+                        label = { Text(stringResource(R.string.track_edit_notes_label)) },
                         modifier = Modifier.fillMaxWidth()
                     )
                     OutlinedTextField(
                         value = editTags,
                         onValueChange = { editTags = it },
-                        label = { Text("Tags (comma separated)") },
+                        label = { Text(stringResource(R.string.track_edit_tags_label)) },
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth()
                     )
@@ -540,7 +565,7 @@ fun TrackDetailScreen(
                             FilterChip(
                                 selected = editMode == m,
                                 onClick = { editMode = m },
-                                label = { Text(m.name, fontSize = 10.sp) }
+                                label = { Text(stringResource(m.labelRes()), fontSize = 10.sp) }
                             )
                         }
                     }
@@ -595,7 +620,11 @@ fun TrackDetailScreen(
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(
-                        text = "Keep ${(trimRange.start * 100).toInt()}% – ${(trimRange.endInclusive * 100).toInt()}% of track",
+                        text = stringResource(
+                            R.string.track_trim_keep_fmt,
+                            (trimRange.start * 100).toInt(),
+                            (trimRange.endInclusive * 100).toInt()
+                        ),
                         style = MaterialTheme.typography.bodyMedium
                     )
                     RangeSlider(
@@ -617,7 +646,9 @@ fun TrackDetailScreen(
                     scope.launch {
                         val removed = repo.trimTrack(trackId, startF, endF)
                         fittedForTrack = false
-                        snackbarHostState.showSnackbar("Trimmed $removed start/end points")
+                        snackbarHostState.showSnackbar(
+                            context.getString(R.string.track_snackbar_trimmed, removed)
+                        )
                     }
                 }) {
                     Text(stringResource(R.string.action_save))

@@ -22,6 +22,7 @@ import com.vektorlog.gps.data.model.WaypointCategory
 import com.vektorlog.gps.data.prefs.SettingsRepository
 import com.vektorlog.gps.domain.ExportPayload
 import com.vektorlog.gps.domain.ImportResult
+import com.vektorlog.gps.domain.StreamImportSummary
 import com.vektorlog.gps.domain.TrackEditorEngine
 import com.vektorlog.gps.domain.TrackExporter
 import com.vektorlog.gps.domain.TrackImporter
@@ -29,6 +30,7 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import java.io.InputStream
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -428,27 +430,87 @@ class TrackingRepository(
             for (bundle in result.tracks) {
                 val id = trackDao.insertTrack(bundle.track.copy(id = 0L, isActive = false))
                 insertedTrackIds.add(id)
-                trackDao.insertPoints(bundle.points.map { it.copy(id = 0L, trackId = id) })
+                bundle.points.chunked(2_000).forEach { chunk ->
+                    trackDao.insertPoints(chunk.map { it.copy(id = 0L, trackId = id) })
+                }
             }
             if (result.waypoints.isNotEmpty()) {
                 val isBackup = result.sourceFormat == "VEKTORLOG_JSON"
                 val singleTrackId = if (!isBackup && insertedTrackIds.size == 1) insertedTrackIds.first() else null
-                waypointDao.insertWaypoints(
-                    result.waypoints.mapIndexed { idx, wpt ->
-                        val mappedTrackId = if (isBackup) {
-                            result.waypointTrackIndexMap[idx]?.let { insertedTrackIds.getOrNull(it) }
-                        } else {
-                            singleTrackId
-                        }
-                        wpt.copy(id = 0L, trackId = mappedTrackId)
+                result.waypoints.mapIndexed { idx, wpt ->
+                    val mappedTrackId = if (isBackup) {
+                        result.waypointTrackIndexMap[idx]?.let { insertedTrackIds.getOrNull(it) }
+                    } else {
+                        singleTrackId
                     }
-                )
+                    wpt.copy(id = 0L, trackId = mappedTrackId)
+                }.chunked(500).forEach { chunk ->
+                    waypointDao.insertWaypoints(chunk)
+                }
             }
             for (place in result.places) {
                 savedPlaceDao.insertPlace(place.copy(id = 0L))
             }
         }
         return result
+    }
+
+    /**
+     * OOM-safe streaming import directly from an [InputStream] (e.g. Android `ContentResolver`),
+     * persisting tracks and points in bounded batches so 100 MB+ Google Takeout `Records.json`
+     * files import cleanly on low-RAM devices.
+     */
+    suspend fun importStream(inputStream: InputStream, fallbackName: String): StreamImportSummary {
+        val insertedTrackIds = ArrayList<Long>()
+        var sawMultipleTrackBatches = false
+        var trackBatchCount = 0
+
+        return TrackImporter.importStreamBatched(
+            inputStream = inputStream,
+            fallbackName = fallbackName,
+            maxBufferedPoints = TrackImporter.DEFAULT_STREAM_BATCH_POINTS,
+            onTrackBatch = { bundles ->
+                trackBatchCount++
+                if (trackBatchCount > 1) sawMultipleTrackBatches = true
+                database.withTransaction {
+                    for (bundle in bundles) {
+                        val id = trackDao.insertTrack(bundle.track.copy(id = 0L, isActive = false))
+                        insertedTrackIds.add(id)
+                        bundle.points.chunked(2_000).forEach { chunk ->
+                            trackDao.insertPoints(chunk.map { it.copy(id = 0L, trackId = id) })
+                        }
+                    }
+                }
+            },
+            onWaypoints = { waypoints, waypointTrackIndexMap, sourceFormat ->
+                database.withTransaction {
+                    val isBackup = sourceFormat == "VEKTORLOG_JSON"
+                    val isTimeline = sourceFormat == "GOOGLE_TIMELINE"
+                    val singleTrackId = if (!isBackup && !isTimeline && !sawMultipleTrackBatches && insertedTrackIds.size == 1) {
+                        insertedTrackIds.first()
+                    } else {
+                        null
+                    }
+                    waypoints.mapIndexed { idx, wpt ->
+                        val mappedTrackId = if (isBackup) {
+                            waypointTrackIndexMap[idx]?.let { insertedTrackIds.getOrNull(it) }
+                        } else {
+                            singleTrackId
+                        }
+                        wpt.copy(id = 0L, trackId = mappedTrackId)
+                    }.chunked(500).forEach { chunk ->
+                        waypointDao.insertWaypoints(chunk)
+                    }
+                }
+            },
+            onPlaces = { places ->
+                database.withTransaction {
+                    for (place in places) {
+                        savedPlaceDao.insertPlace(place.copy(id = 0L))
+                    }
+                }
+            }
+        )
     }
 
     suspend fun runRetentionCleanup() {

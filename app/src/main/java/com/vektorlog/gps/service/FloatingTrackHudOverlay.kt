@@ -17,6 +17,7 @@ import android.widget.TextView
 import com.vektorlog.gps.R
 import com.vektorlog.gps.data.model.LiveLocationTelemetry
 import com.vektorlog.gps.data.model.UnitSystem
+import com.vektorlog.gps.util.AppLocaleManager
 import com.vektorlog.gps.util.FormatUtils
 
 /**
@@ -52,7 +53,7 @@ class FloatingTrackHudOverlay(private val context: Context) {
             setTextColor(Color.parseColor("#00E5FF"))
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
             setPadding(24, 12, 24, 12)
-            setText(R.string.hud_waiting_gps)
+            text = AppLocaleManager.wrapContext(context).getString(R.string.hud_waiting_gps)
             background = GradientDrawable().apply {
                 setColor(Color.parseColor("#CC000000"))
                 cornerRadius = 32f

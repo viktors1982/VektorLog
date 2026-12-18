@@ -49,8 +49,11 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -68,20 +71,21 @@ import com.vektorlog.gps.domain.GeoPoint
 import com.vektorlog.gps.domain.HeatmapEngine
 import com.vektorlog.gps.ui.components.MapViewportState
 import com.vektorlog.gps.ui.components.VektorMapCanvas
+import com.vektorlog.gps.ui.fogRankLabelRes
+import com.vektorlog.gps.ui.labelRes
 import com.vektorlog.gps.ui.theme.VektorColors
 import com.vektorlog.gps.util.FormatUtils
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import kotlin.math.ln
-import kotlin.math.max
 
 @Composable
 fun MapScreen(
     container: VektorLogContainer,
     modifier: Modifier = Modifier
 ) {
+    val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val repo = container.trackingRepository
     val settings by container.settingsRepository.settingsFlow.collectAsStateWithLifecycle(VektorLogSettings())
@@ -94,6 +98,7 @@ fun MapScreen(
 
     var overlayMode by remember { mutableStateOf(MapOverlayMode.TRACKS) }
     var viewport by remember { mutableStateOf(MapViewportState(zoom = 13.5)) }
+    var mapSizePx by remember { mutableStateOf(IntSize.Zero) }
     var initializedCenter by remember { mutableStateOf(false) }
 
     // Playback state (replays either active track or most recent recorded track!)
@@ -230,7 +235,9 @@ fun MapScreen(
             playbackPoint = activePlaybackPoint,
             playbackTrackUpToIndex = playbackTrail,
             unitSystem = settings.unitSystem,
-            modifier = Modifier.fillMaxSize()
+            modifier = Modifier
+                .fillMaxSize()
+                .onSizeChanged { mapSizePx = it }
         )
 
         // Top floating overlay controls: Overlay Mode + Style + Color Gradient
@@ -269,7 +276,7 @@ fun MapScreen(
                             showPlaybackBar = !showPlaybackBar
                             if (!showPlaybackBar) playbackPlaying = false
                         },
-                        label = { Text("▶ Replay", fontSize = 12.sp) }
+                        label = { Text(stringResource(R.string.map_playback_title), fontSize = 12.sp) }
                     )
                 }
             }
@@ -314,15 +321,22 @@ fun MapScreen(
                         FilterChip(
                             selected = settings.trackColorMode == mode,
                             onClick = { scope.launch { container.settingsRepository.setTrackColorMode(mode) } },
-                            label = { Text(mode.name, fontSize = 10.sp) }
+                            label = { Text(stringResource(mode.labelRes()), fontSize = 10.sp) }
                         )
                     }
                 }
             } else if (overlayMode == MapOverlayMode.FOG_OF_WAR) {
                 val currentFog = fogStats
                 if (currentFog != null) {
+                    val rankLabel = stringResource(fogRankLabelRes(currentFog.rankTitleKey))
                     Text(
-                        text = "Fog Cleared: ${currentFog.uniqueCellCount} cells • ${FormatUtils.formatAreaKm2(currentFog.exploredAreaKm2)} • Lv.${currentFog.explorerLevel} ${currentFog.rankTitleKey}",
+                        text = stringResource(
+                            R.string.map_fog_cleared_fmt,
+                            currentFog.uniqueCellCount,
+                            FormatUtils.formatAreaKm2(currentFog.exploredAreaKm2),
+                            currentFog.explorerLevel,
+                            rankLabel
+                        ),
                         color = VektorColors.Emerald,
                         fontSize = 12.sp,
                         fontWeight = FontWeight.Bold,
@@ -350,23 +364,28 @@ fun MapScreen(
                 containerColor = Color(0xDD0A141E),
                 contentColor = VektorColors.Cyan
             ) {
-                Icon(Icons.Default.MyLocation, contentDescription = "Center")
+                Icon(Icons.Default.MyLocation, contentDescription = stringResource(R.string.map_cd_center))
             }
             SmallFloatingActionButton(
                 onClick = {
                     val pts = allPointCoords.map { GeoPoint(it.latitude, it.longitude) }
                     val bounds = GeoMath.computeBounds(pts)
                     if (bounds != null) {
-                        val latSpan = max(0.002, bounds.maxLat - bounds.minLat)
-                        val lonSpan = max(0.002, bounds.maxLon - bounds.minLon)
-                        val fitZoom = (ln(360.0 / max(latSpan, lonSpan)) / ln(2.0) - 0.5).coerceIn(3.0, 17.0)
-                        viewport = MapViewportState(bounds.centerLat, bounds.centerLon, fitZoom)
+                        val fitted = GeoMath.fitBoundsViewport(
+                            bounds = bounds,
+                            viewportWidthPx = mapSizePx.width.takeIf { it > 0 }?.toDouble() ?: 720.0,
+                            viewportHeightPx = mapSizePx.height.takeIf { it > 0 }?.toDouble() ?: 1080.0,
+                            paddingFraction = 0.78,
+                            minZoom = 2.0,
+                            maxZoom = 17.0
+                        )
+                        viewport = MapViewportState(fitted.centerLat, fitted.centerLon, fitted.zoom)
                     }
                 },
                 containerColor = Color(0xDD0A141E),
                 contentColor = VektorColors.Emerald
             ) {
-                Icon(Icons.Default.CenterFocusStrong, contentDescription = "Fit Bounds")
+                Icon(Icons.Default.CenterFocusStrong, contentDescription = stringResource(R.string.map_cd_fit_bounds))
             }
             SmallFloatingActionButton(
                 onClick = {
@@ -378,7 +397,7 @@ fun MapScreen(
                 containerColor = Color(0xDD0A141E),
                 contentColor = VektorColors.Amber
             ) {
-                Icon(Icons.Default.AddLocationAlt, contentDescription = "Save Place")
+                Icon(Icons.Default.AddLocationAlt, contentDescription = stringResource(R.string.map_save_place_here))
             }
         }
 
@@ -406,7 +425,7 @@ fun MapScreen(
                             }) {
                                 Icon(
                                     imageVector = if (playbackPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
-                                    contentDescription = "Play/Pause",
+                                    contentDescription = stringResource(R.string.action_play_pause),
                                     tint = VektorColors.Amber
                                 )
                             }
@@ -419,7 +438,7 @@ fun MapScreen(
                                     fontSize = 13.sp
                                 )
                                 Text(
-                                    text = "${FormatUtils.formatTime(activePlaybackPoint.timestampMs)} • ${activePlaybackPoint.transportMode.name}",
+                                    text = "${FormatUtils.formatTime(activePlaybackPoint.timestampMs)} • ${stringResource(activePlaybackPoint.transportMode.labelRes())}",
                                     color = Color(0xFF9FB3C4),
                                     fontSize = 11.sp
                                 )
@@ -465,11 +484,11 @@ fun MapScreen(
                     OutlinedTextField(
                         value = placeName,
                         onValueChange = { placeName = it },
-                        label = { Text("Name (e.g. Home, Office, Trailhead)") },
+                        label = { Text(stringResource(R.string.place_name_hint)) },
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth()
                     )
-                    Text("Radius: ${placeRadius.toInt()} m", fontSize = 12.sp)
+                    Text(stringResource(R.string.place_radius_fmt, placeRadius.toInt()), fontSize = 12.sp)
                     Slider(
                         value = placeRadius,
                         onValueChange = { placeRadius = it },
@@ -483,9 +502,10 @@ fun MapScreen(
             },
             confirmButton = {
                 TextButton(onClick = {
+                    val defaultPlaceName = context.getString(R.string.place_default_name)
                     scope.launch {
                         repo.addSavedPlace(
-                            name = placeName.ifBlank { "Saved Place" },
+                            name = placeName.ifBlank { defaultPlaceName },
                             category = if (placeIsPrivacy) PlaceCategory.HOME else PlaceCategory.FAVORITE,
                             latitude = viewport.centerLat,
                             longitude = viewport.centerLon,

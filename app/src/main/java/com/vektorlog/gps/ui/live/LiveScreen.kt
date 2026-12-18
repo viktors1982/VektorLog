@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -43,6 +44,9 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -81,9 +85,10 @@ import com.vektorlog.gps.service.LocationTrackerService
 import com.vektorlog.gps.ui.components.GnssSkyplotView
 import com.vektorlog.gps.ui.components.MapViewportState
 import com.vektorlog.gps.ui.components.VektorMapCanvas
+import com.vektorlog.gps.ui.labelRes
+import com.vektorlog.gps.ui.localizedLabel
 import com.vektorlog.gps.ui.theme.VektorColors
 import com.vektorlog.gps.util.FormatUtils
-import java.util.Locale
 import kotlinx.coroutines.launch
 
 @Composable
@@ -96,6 +101,7 @@ fun LiveScreen(
     val view = LocalView.current
     val lifecycleOwner = LocalLifecycleOwner.current
     val scope = rememberCoroutineScope()
+    val snackbarHostState = remember { SnackbarHostState() }
     val repo = container.trackingRepository
 
     val settings by container.settingsRepository.settingsFlow.collectAsStateWithLifecycle(VektorLogSettings())
@@ -159,14 +165,15 @@ fun LiveScreen(
 
     // Backtrack target selector: Start -> Parked Car -> First Saved Place
     var backtrackModeIdx by remember { mutableIntStateOf(0) }
-    val backtrackGuidance = remember(telemetry, latestParking, savedPlaces, backtrackModeIdx) {
+    val trackStartLabel = stringResource(R.string.live_backtrack_track_start)
+    val backtrackGuidance = remember(telemetry, latestParking, savedPlaces, backtrackModeIdx, trackStartLabel) {
         if (!telemetry.hasFix) return@remember null
         when (backtrackModeIdx) {
             0 -> if (telemetry.startLatitude != null && telemetry.startLongitude != null) {
                 BacktrackCalculator.calculate(
                     telemetry.latitude, telemetry.longitude, telemetry.altitudeM,
                     telemetry.bearingDeg, telemetry.speedMps,
-                    "Track Start", telemetry.startLatitude!!, telemetry.startLongitude!!, telemetry.startAltitudeM
+                    trackStartLabel, telemetry.startLatitude!!, telemetry.startLongitude!!, telemetry.startAltitudeM
                 )
             } else null
             1 -> latestParking?.let { p ->
@@ -186,11 +193,18 @@ fun LiveScreen(
         }
     }
 
-    LazyColumn(
-        modifier = modifier.fillMaxSize(),
-        contentPadding = PaddingValues(16.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp)
-    ) {
+    Scaffold(
+        modifier = modifier,
+        snackbarHost = { SnackbarHost(snackbarHostState) },
+        contentWindowInsets = WindowInsets(0, 0, 0, 0)
+    ) { innerPadding ->
+        LazyColumn(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(innerPadding),
+            contentPadding = PaddingValues(16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
         // Header + status badge
         item {
             Row(
@@ -302,7 +316,7 @@ fun LiveScreen(
                                 lineHeight = 54.sp
                             )
                             Text(
-                                text = "${FormatUtils.speedUnitLabel(settings.unitSystem)} • ${telemetry.transportMode.name}",
+                                text = "${FormatUtils.speedUnitLabel(settings.unitSystem)} • ${stringResource(telemetry.transportMode.labelRes())}",
                                 style = MaterialTheme.typography.labelMedium,
                                 color = VektorColors.forTransportMode(telemetry.transportMode)
                             )
@@ -429,8 +443,17 @@ fun LiveScreen(
                                             title = context.getString(R.string.waypoint_parked_car),
                                             category = WaypointCategory.PARKING
                                         )
+                                        snackbarHostState.showSnackbar(
+                                            context.getString(R.string.snackbar_parked_car_saved)
+                                        )
                                     }
                                     backtrackModeIdx = 1
+                                } else {
+                                    scope.launch {
+                                        snackbarHostState.showSnackbar(
+                                            context.getString(R.string.snackbar_no_gps_fix)
+                                        )
+                                    }
                                 }
                             },
                             modifier = Modifier.weight(1f)
@@ -452,19 +475,11 @@ fun LiveScreen(
                     .horizontalScroll(rememberScrollState()),
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                val profiles = listOf(
-                    TrackingProfile.ULTRA_PRECISION to "Ultra 1s",
-                    TrackingProfile.SPORT to "Sport 2s",
-                    TrackingProfile.BALANCED_SMART to "Smart 5s",
-                    TrackingProfile.BATTERY_SAVER to "Saver 15s",
-                    TrackingProfile.TIMELINE_PASSIVE to "Timeline 30s",
-                    TrackingProfile.CUSTOM to "Custom (${settings.customIntervalMs / 1000}s)"
-                )
-                profiles.forEach { (prof, label) ->
+                TrackingProfile.entries.forEach { prof ->
                     FilterChip(
                         selected = settings.trackingProfile == prof,
                         onClick = { scope.launch { container.settingsRepository.setTrackingProfile(prof) } },
-                        label = { Text(label) }
+                        label = { Text(prof.localizedLabel(settings.customIntervalMs / 1000L)) }
                     )
                 }
             }
@@ -527,7 +542,7 @@ fun LiveScreen(
                         modifier = Modifier.weight(1f)
                     )
                     MetricTile(
-                        label = "Battery",
+                        label = stringResource(R.string.live_battery),
                         value = "${telemetry.batteryPercent}%",
                         accent = if (telemetry.batteryPercent <= 20) VektorColors.Coral else VektorColors.Emerald,
                         modifier = Modifier.weight(1f)
@@ -563,7 +578,7 @@ fun LiveScreen(
                         modifier = Modifier.fillMaxSize()
                     )
                     Text(
-                        text = "Tap for Full Map ↗",
+                        text = stringResource(R.string.live_tap_full_map),
                         color = VektorColors.Cyan,
                         fontSize = 11.sp,
                         fontWeight = FontWeight.SemiBold,
@@ -600,7 +615,11 @@ fun LiveScreen(
                             )
                         }
                         Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                            listOf("Start", "Car", "Place").forEachIndexed { idx, lbl ->
+                            listOf(
+                                stringResource(R.string.live_backtrack_start),
+                                stringResource(R.string.live_backtrack_car),
+                                stringResource(R.string.live_backtrack_place)
+                            ).forEachIndexed { idx, lbl ->
                                 FilterChip(
                                     selected = backtrackModeIdx == idx,
                                     onClick = { backtrackModeIdx = idx },
@@ -627,7 +646,7 @@ fun LiveScreen(
                             }
                             backtrackGuidance.estimatedEtaSeconds?.let { eta ->
                                 Text(
-                                    text = "ETA ${FormatUtils.formatDurationCompact(eta * 1000L)}",
+                                    text = stringResource(R.string.live_eta_fmt, FormatUtils.formatDurationCompact(eta * 1000L)),
                                     style = MaterialTheme.typography.labelLarge,
                                     color = VektorColors.Emerald
                                 )
@@ -635,7 +654,7 @@ fun LiveScreen(
                         }
                     } else {
                         Text(
-                            text = "Start a track or drop a Parked Car pin to enable offline compass guidance.",
+                            text = stringResource(R.string.live_backtrack_empty),
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -667,11 +686,12 @@ fun LiveScreen(
                             style = MaterialTheme.typography.titleSmall,
                             fontWeight = FontWeight.Bold
                         )
+                        val pressureHpa = baro.pressureHpa
                         Text(
-                            text = if (baro.available && baro.pressureHpa != null) {
-                                "${String.format(Locale.US, "%.1f", baro.pressureHpa)} hPa • Trend ${String.format(Locale.US, "%+.2f", baro.trendHpaPerHour)} hPa/h"
+                            text = if (baro.available && pressureHpa != null) {
+                                stringResource(R.string.live_baro_reading_fmt, pressureHpa, baro.trendHpaPerHour)
                             } else {
-                                "Hardware barometer standby / GPS altitude active"
+                                stringResource(R.string.live_baro_standby)
                             },
                             style = MaterialTheme.typography.bodySmall,
                             color = if (baro.stormWarning) VektorColors.Coral else MaterialTheme.colorScheme.onSurfaceVariant
@@ -718,6 +738,7 @@ fun LiveScreen(
                 }
             }
         }
+        }
     }
 
     if (showWaypointDialog) {
@@ -747,7 +768,7 @@ fun LiveScreen(
                             FilterChip(
                                 selected = waypointCategory == cat,
                                 onClick = { waypointCategory = cat },
-                                label = { Text(cat.name, fontSize = 11.sp) }
+                                label = { Text(stringResource(cat.labelRes()), fontSize = 11.sp) }
                             )
                         }
                     }
@@ -755,16 +776,43 @@ fun LiveScreen(
             },
             confirmButton = {
                 TextButton(onClick = {
-                    val lat = if (telemetry.hasFix) telemetry.latitude else miniViewport.centerLat
-                    val lon = if (telemetry.hasFix) telemetry.longitude else miniViewport.centerLon
+                    val lastKnown = if (!telemetry.hasFix) {
+                        LocationTrackerService.getBestLastKnownLocation(context)
+                    } else {
+                        null
+                    }
+                    val lat = when {
+                        telemetry.hasFix -> telemetry.latitude
+                        lastKnown != null -> lastKnown.latitude
+                        else -> miniViewport.centerLat
+                    }
+                    val lon = when {
+                        telemetry.hasFix -> telemetry.longitude
+                        lastKnown != null -> lastKnown.longitude
+                        else -> miniViewport.centerLon
+                    }
+                    val alt = when {
+                        telemetry.hasFix -> telemetry.altitudeM
+                        lastKnown != null -> lastKnown.altitude
+                        else -> telemetry.altitudeM
+                    }
+                    val usedMapFallback = !telemetry.hasFix && lastKnown == null
+                    val resolvedTitle = waypointTitle.ifBlank { waypointCategory.localizedLabel(context) }
                     scope.launch {
                         repo.addWaypoint(
                             latitude = lat,
                             longitude = lon,
-                            altitudeM = telemetry.altitudeM,
-                            title = waypointTitle.ifBlank { waypointCategory.name },
+                            altitudeM = alt,
+                            title = resolvedTitle,
                             note = waypointNote,
                             category = waypointCategory
+                        )
+                        snackbarHostState.showSnackbar(
+                            if (usedMapFallback) {
+                                context.getString(R.string.snackbar_waypoint_saved_map_center, resolvedTitle)
+                            } else {
+                                context.getString(R.string.snackbar_waypoint_saved, resolvedTitle)
+                            }
                         )
                     }
                     showWaypointDialog = false

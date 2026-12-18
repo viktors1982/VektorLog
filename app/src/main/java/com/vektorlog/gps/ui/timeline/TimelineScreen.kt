@@ -45,6 +45,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -57,6 +58,7 @@ import com.vektorlog.gps.data.model.TransportMode
 import com.vektorlog.gps.data.prefs.VektorLogSettings
 import com.vektorlog.gps.domain.TimelineSegment
 import com.vektorlog.gps.domain.TimelineSegmentationEngine
+import com.vektorlog.gps.ui.labelRes
 import com.vektorlog.gps.ui.theme.VektorColors
 import com.vektorlog.gps.util.FormatUtils
 import kotlinx.coroutines.Dispatchers
@@ -73,6 +75,7 @@ fun TimelineScreen(
     onOpenTrack: (Long) -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val repo = container.trackingRepository
     val settings by container.settingsRepository.settingsFlow.collectAsStateWithLifecycle(VektorLogSettings())
@@ -139,7 +142,7 @@ fun TimelineScreen(
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
                 IconButton(onClick = { selectedDate = selectedDate.minusDays(1) }) {
-                    Icon(Icons.Default.ChevronLeft, contentDescription = "Previous Day")
+                    Icon(Icons.Default.ChevronLeft, contentDescription = stringResource(R.string.timeline_prev_day))
                 }
                 Text(
                     text = selectedDate.format(DateTimeFormatter.ofPattern("EEE, MMM dd, yyyy")),
@@ -151,7 +154,7 @@ fun TimelineScreen(
                     onClick = { if (selectedDate < LocalDate.now()) selectedDate = selectedDate.plusDays(1) },
                     enabled = selectedDate < LocalDate.now()
                 ) {
-                    Icon(Icons.Default.ChevronRight, contentDescription = "Next Day")
+                    Icon(Icons.Default.ChevronRight, contentDescription = stringResource(R.string.timeline_next_day))
                 }
             }
 
@@ -205,7 +208,7 @@ fun TimelineScreen(
                     FilterChip(
                         selected = filterMode == null,
                         onClick = { filterMode = null },
-                        label = { Text("All", fontSize = 11.sp) }
+                        label = { Text(stringResource(R.string.timeline_filter_all), fontSize = 11.sp) }
                     )
                     listOf(
                         TransportMode.WALKING,
@@ -218,7 +221,7 @@ fun TimelineScreen(
                         FilterChip(
                             selected = filterMode == m,
                             onClick = { filterMode = if (filterMode == m) null else m },
-                            label = { Text(m.name, fontSize = 11.sp) }
+                            label = { Text(stringResource(m.labelRes()), fontSize = 11.sp) }
                         )
                     }
                 }
@@ -229,8 +232,9 @@ fun TimelineScreen(
                         onClick = {
                             val ids = mergeSelection.toList()
                             mergeSelection = emptySet()
+                            val defaultMergedName = context.getString(R.string.timeline_merged_track_default)
                             scope.launch {
-                                val mergedId = repo.mergeTracks(ids, "Merged Track")
+                                val mergedId = repo.mergeTracks(ids, defaultMergedName)
                                 if (mergedId != null) onOpenTrack(mergedId)
                             }
                         },
@@ -346,15 +350,20 @@ private fun TripSegmentCard(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
-                    Text(trip.transportMode.name, fontWeight = FontWeight.Bold, color = modeColor)
+                    Text(stringResource(trip.transportMode.labelRes()), fontWeight = FontWeight.Bold, color = modeColor)
                     Text(
                         text = FormatUtils.formatDistance(trip.distanceMeters, unitSystem),
                         fontWeight = FontWeight.Bold
                     )
                 }
                 Text(
-                    text = "${FormatUtils.formatTime(trip.startTimeMs)} – ${FormatUtils.formatTime(trip.endTimeMs)} • " +
-                        "${FormatUtils.formatDurationCompact(trip.durationMs)} • Avg ${FormatUtils.formatSpeed(trip.avgSpeedMps, unitSystem)}",
+                    text = stringResource(
+                        R.string.timeline_trip_summary_fmt,
+                        FormatUtils.formatTime(trip.startTimeMs),
+                        FormatUtils.formatTime(trip.endTimeMs),
+                        FormatUtils.formatDurationCompact(trip.durationMs),
+                        FormatUtils.formatSpeed(trip.avgSpeedMps, unitSystem)
+                    ),
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -394,14 +403,18 @@ private fun TrackListItemCard(
                 ) {
                     Text(track.name, fontWeight = FontWeight.Bold, maxLines = 1)
                     Text(
-                        text = track.transportMode.name,
+                        text = stringResource(track.transportMode.labelRes()),
                         color = modeColor,
                         fontSize = 11.sp,
                         fontWeight = FontWeight.Bold
                     )
                 }
                 Text(
-                    text = "${FormatUtils.formatDateTime(track.startedAtMs)} • ${track.pointCount} pts",
+                    text = stringResource(
+                        R.string.timeline_points_fmt,
+                        FormatUtils.formatDateTime(track.startedAtMs),
+                        track.pointCount
+                    ),
                     fontSize = 11.sp,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )

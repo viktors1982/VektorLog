@@ -44,6 +44,12 @@ data class TileCoord(
     val y: Int
 )
 
+data class FittedViewport(
+    val centerLat: Double,
+    val centerLon: Double,
+    val zoom: Double
+)
+
 object GeoMath {
     const val EARTH_RADIUS_METERS = 6_371_008.8
     const val MAX_MERCATOR_LAT = 85.05112878
@@ -179,6 +185,51 @@ object GeoMath {
         }
         if (!minLat.isFinite()) return null
         return GeoBounds(minLat, maxLat, minLon, maxLon)
+    }
+
+    /**
+     * Computes the Web-Mercator center and zoom level to fit [bounds] cleanly inside a canvas
+     * of [viewportWidthPx] x [viewportHeightPx] (matching `worldPx = 256 * 2^zoom`).
+     * Uses normalized Web-Mercator spans so tall tracks at high latitudes (e.g. Latvia ~57°N)
+     * are never vertically clipped.
+     */
+    fun fitBoundsViewport(
+        bounds: GeoBounds,
+        viewportWidthPx: Double = 720.0,
+        viewportHeightPx: Double = 720.0,
+        paddingFraction: Double = 0.78,
+        minZoom: Double = 2.0,
+        maxZoom: Double = 17.5,
+        minNormalizedSpan: Double = 2e-5
+    ): FittedViewport {
+        val southLat = min(bounds.minLat, bounds.maxLat)
+        val northLat = max(bounds.minLat, bounds.maxLat)
+        val westLon = min(bounds.minLon, bounds.maxLon)
+        val eastLon = max(bounds.minLon, bounds.maxLon)
+
+        val topLeft = latLonToNormalized(northLat, westLon)
+        val bottomRight = latLonToNormalized(southLat, eastLon)
+
+        val spanX = max(minNormalizedSpan, abs(bottomRight.x - topLeft.x))
+        val spanY = max(minNormalizedSpan, abs(bottomRight.y - topLeft.y))
+
+        val pad = paddingFraction.coerceIn(0.2, 0.98)
+        val usableW = max(64.0, viewportWidthPx * pad)
+        val usableH = max(64.0, viewportHeightPx * pad)
+
+        val zoomX = ln(usableW / (256.0 * spanX)) / ln(2.0)
+        val zoomY = ln(usableH / (256.0 * spanY)) / ln(2.0)
+        val zoom = min(zoomX, zoomY).coerceIn(minZoom, maxZoom)
+
+        val center = normalizedToLatLon(
+            (topLeft.x + bottomRight.x) / 2.0,
+            (topLeft.y + bottomRight.y) / 2.0
+        )
+        return FittedViewport(
+            centerLat = center.latitude,
+            centerLon = center.longitude,
+            zoom = zoom
+        )
     }
 
     fun cardinalDirection(bearingDeg: Float): String {

@@ -46,6 +46,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -59,6 +60,9 @@ import com.vektorlog.gps.domain.FogOfWarEngine
 import com.vektorlog.gps.domain.FogOfWarStats
 import com.vektorlog.gps.domain.TrackAnalyticsEngine
 import com.vektorlog.gps.ui.components.DailyDistanceBarChart
+import com.vektorlog.gps.ui.fogRankLabelRes
+import com.vektorlog.gps.ui.labelRes
+import com.vektorlog.gps.ui.localizedLabel
 import com.vektorlog.gps.ui.theme.VektorColors
 import com.vektorlog.gps.util.FormatUtils
 import java.util.Locale
@@ -71,6 +75,7 @@ fun InsightsScreen(
     container: VektorLogContainer,
     modifier: Modifier = Modifier
 ) {
+    val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val repo = container.trackingRepository
     val settings by container.settingsRepository.settingsFlow.collectAsStateWithLifecycle(VektorLogSettings())
@@ -123,16 +128,16 @@ fun InsightsScreen(
             ) {
                 Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                        InsightStat("Total Distance", FormatUtils.formatDistance(lifetime.totalDistanceMeters, settings.unitSystem))
-                        InsightStat("Moving Time", FormatUtils.formatDurationCompact(lifetime.totalMovingMs))
+                        InsightStat(stringResource(R.string.insights_total_distance), FormatUtils.formatDistance(lifetime.totalDistanceMeters, settings.unitSystem))
+                        InsightStat(stringResource(R.string.insights_moving_time), FormatUtils.formatDurationCompact(lifetime.totalMovingMs))
                     }
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                        InsightStat("Tracks / Pins", "${lifetime.totalTracks} / ${waypoints.size}")
-                        InsightStat("Total Climb", "+${FormatUtils.formatAltitude(lifetime.totalElevationGainM, settings.unitSystem)}")
+                        InsightStat(stringResource(R.string.insights_tracks_pins), "${lifetime.totalTracks} / ${waypoints.size}")
+                        InsightStat(stringResource(R.string.insights_total_climb), "+${FormatUtils.formatAltitude(lifetime.totalElevationGainM, settings.unitSystem)}")
                     }
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                        InsightStat("Current Streak", "${lifetime.currentStreakDays}d")
-                        InsightStat("Best Streak", "${lifetime.longestStreakDays}d")
+                        InsightStat(stringResource(R.string.insights_current_streak), stringResource(R.string.days_short_fmt, lifetime.currentStreakDays))
+                        InsightStat(stringResource(R.string.insights_best_streak), stringResource(R.string.days_short_fmt, lifetime.longestStreakDays))
                     }
                 }
             }
@@ -157,7 +162,11 @@ fun InsightsScreen(
                             Text(stringResource(R.string.insights_fog_rank), fontWeight = FontWeight.Bold)
                         }
                         Text(
-                            text = "Lv.${fog.explorerLevel} ${fog.rankTitleKey}",
+                            text = stringResource(
+                                R.string.fog_level_rank_fmt,
+                                fog.explorerLevel,
+                                stringResource(fogRankLabelRes(fog.rankTitleKey))
+                            ),
                             color = VektorColors.Emerald,
                             fontWeight = FontWeight.Bold
                         )
@@ -168,7 +177,11 @@ fun InsightsScreen(
                         color = VektorColors.Emerald
                     )
                     Text(
-                        text = "${fog.uniqueCellCount} world cells cleared • ${FormatUtils.formatAreaKm2(fog.exploredAreaKm2)} explored",
+                        text = stringResource(
+                            R.string.insights_fog_summary_fmt,
+                            fog.uniqueCellCount,
+                            FormatUtils.formatAreaKm2(fog.exploredAreaKm2)
+                        ),
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -204,7 +217,7 @@ fun InsightsScreen(
                             val c = VektorColors.forTransportMode(mb.mode)
                             Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
                                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                                    Text("${mb.mode.name} (${mb.trackCount})", fontSize = 13.sp, color = c, fontWeight = FontWeight.SemiBold)
+                                    Text("${stringResource(mb.mode.labelRes())} (${mb.trackCount})", fontSize = 13.sp, color = c, fontWeight = FontWeight.SemiBold)
                                     Text(
                                         "${FormatUtils.formatDistance(mb.distanceMeters, settings.unitSystem)} (${(mb.shareFraction * 100).toInt()}%)",
                                         fontSize = 12.sp
@@ -235,13 +248,13 @@ fun InsightsScreen(
                         Spacer(Modifier.width(8.dp))
                         Text(stringResource(R.string.insights_records), fontWeight = FontWeight.Bold)
                     }
-                    RecordRow("Longest Trip", FormatUtils.formatDistance(lifetime.longestTrackMeters, settings.unitSystem))
-                    RecordRow("Top Speed", FormatUtils.formatSpeed(lifetime.maxSpeedMps, settings.unitSystem))
+                    RecordRow(stringResource(R.string.insights_record_longest_trip), FormatUtils.formatDistance(lifetime.longestTrackMeters, settings.unitSystem))
+                    RecordRow(stringResource(R.string.insights_record_top_speed), FormatUtils.formatSpeed(lifetime.maxSpeedMps, settings.unitSystem))
                     RecordRow(
-                        "Highest Peak",
+                        stringResource(R.string.insights_record_highest_peak),
                         lifetime.highestAltitudeM?.let { FormatUtils.formatAltitude(it, settings.unitSystem) } ?: "—"
                     )
-                    RecordRow("Biggest Single Climb", "+${FormatUtils.formatAltitude(lifetime.biggestClimbMeters, settings.unitSystem)}")
+                    RecordRow(stringResource(R.string.insights_record_biggest_climb), "+${FormatUtils.formatAltitude(lifetime.biggestClimbMeters, settings.unitSystem)}")
                 }
             }
         }
@@ -278,7 +291,7 @@ fun InsightsScreen(
 
                     if (places.isEmpty()) {
                         Text(
-                            text = "Add Home, Work, or Privacy Zones to automatically name Timeline stays and redact private coordinates on export.",
+                            text = stringResource(R.string.insights_places_empty),
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -300,15 +313,25 @@ fun InsightsScreen(
                                     Spacer(Modifier.width(10.dp))
                                     Column {
                                         Text(pl.name, fontWeight = FontWeight.SemiBold)
+                                        val typeLabel = if (pl.isPrivacyZone) {
+                                            stringResource(R.string.place_privacy_zone_short)
+                                        } else {
+                                            stringResource(pl.category.labelRes())
+                                        }
                                         Text(
-                                            text = "${pl.radiusMeters.toInt()}m • ${if (pl.isPrivacyZone) "Privacy Zone" else pl.category.name} • ${pl.visitCount} visits",
+                                            text = stringResource(
+                                                R.string.insights_place_meta_fmt,
+                                                pl.radiusMeters.toInt(),
+                                                typeLabel,
+                                                pl.visitCount
+                                            ),
                                             fontSize = 11.sp,
                                             color = MaterialTheme.colorScheme.onSurfaceVariant
                                         )
                                     }
                                 }
                                 IconButton(onClick = { scope.launch { repo.deleteSavedPlace(pl.id) } }) {
-                                    Icon(Icons.Default.Delete, contentDescription = "Delete", tint = VektorColors.Coral)
+                                    Icon(Icons.Default.Delete, contentDescription = stringResource(R.string.action_delete), tint = VektorColors.Coral)
                                 }
                             }
                         }
@@ -332,7 +355,7 @@ fun InsightsScreen(
                                 modifier = Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.SpaceBetween
                             ) {
-                                Text("${ev.placeName} • ${ev.eventType.name}", fontSize = 12.sp)
+                                Text("${ev.placeName} • ${stringResource(ev.eventType.labelRes())}", fontSize = 12.sp)
                                 Text(
                                     FormatUtils.formatDateTime(ev.timestampMs),
                                     fontSize = 11.sp,
@@ -355,7 +378,7 @@ fun InsightsScreen(
                     OutlinedTextField(
                         value = newPlaceName,
                         onValueChange = { newPlaceName = it },
-                        label = { Text("Place Name (e.g. Home)") },
+                        label = { Text(stringResource(R.string.place_name_hint)) },
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth()
                     )
@@ -367,7 +390,7 @@ fun InsightsScreen(
                             FilterChip(
                                 selected = newPlaceCategory == cat,
                                 onClick = { newPlaceCategory = cat },
-                                label = { Text(cat.name.replace('_', ' '), fontSize = 10.sp) }
+                                label = { Text(stringResource(cat.labelRes()), fontSize = 10.sp) }
                             )
                         }
                     }
@@ -378,7 +401,7 @@ fun InsightsScreen(
                                 newPlaceLat = it
                                 coordValidationError = false
                             },
-                            label = { Text("Latitude") },
+                            label = { Text(stringResource(R.string.place_lat_label)) },
                             isError = coordValidationError,
                             singleLine = true,
                             modifier = Modifier.weight(1f)
@@ -389,7 +412,7 @@ fun InsightsScreen(
                                 newPlaceLon = it
                                 coordValidationError = false
                             },
-                            label = { Text("Longitude") },
+                            label = { Text(stringResource(R.string.place_lon_label)) },
                             isError = coordValidationError,
                             singleLine = true,
                             modifier = Modifier.weight(1f)
@@ -397,12 +420,12 @@ fun InsightsScreen(
                     }
                     if (coordValidationError) {
                         Text(
-                            text = "Invalid coordinates: latitude must be -90..90, longitude -180..180",
+                            text = stringResource(R.string.place_invalid_coords),
                             color = VektorColors.Coral,
                             fontSize = 11.sp
                         )
                     }
-                    Text("Radius: ${newPlaceRadius.toInt()} m", fontSize = 12.sp)
+                    Text(stringResource(R.string.place_radius_fmt, newPlaceRadius.toInt()), fontSize = 12.sp)
                     Slider(value = newPlaceRadius, onValueChange = { newPlaceRadius = it }, valueRange = 50f..2000f)
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Checkbox(checked = newPlacePrivacy, onCheckedChange = { newPlacePrivacy = it })
@@ -426,9 +449,10 @@ fun InsightsScreen(
                         coordValidationError = true
                         return@TextButton
                     }
+                    val fallbackPlaceName = newPlaceCategory.localizedLabel(context)
                     scope.launch {
                         repo.addSavedPlace(
-                            name = newPlaceName.ifBlank { newPlaceCategory.name },
+                            name = newPlaceName.ifBlank { fallbackPlaceName },
                             category = newPlaceCategory,
                             latitude = lat,
                             longitude = lon,

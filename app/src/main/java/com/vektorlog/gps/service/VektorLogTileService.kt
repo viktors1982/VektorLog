@@ -12,11 +12,16 @@ import com.vektorlog.gps.MainActivity
 import com.vektorlog.gps.R
 import com.vektorlog.gps.VektorLogApp
 import com.vektorlog.gps.data.model.TrackingState
+import com.vektorlog.gps.util.AppLocaleManager
 import com.vektorlog.gps.util.AppShortcutsManager
 import com.vektorlog.gps.util.FormatUtils
 import com.vektorlog.gps.util.ShortcutAction
 
 class VektorLogTileService : TileService() {
+
+    override fun attachBaseContext(newBase: Context) {
+        super.attachBaseContext(AppLocaleManager.wrapContext(newBase))
+    }
 
     override fun onStartListening() {
         super.onStartListening()
@@ -60,7 +65,8 @@ class VektorLogTileService : TileService() {
         val state = repo.trackingState.value
         val telemetry = repo.liveTelemetry.value
 
-        tile.label = getString(R.string.app_name)
+        val l10n = AppLocaleManager.wrapContext(this)
+        tile.label = l10n.getString(R.string.app_name)
         when (state) {
             TrackingState.RECORDING, TrackingState.AUTO_PAUSED -> {
                 tile.state = Tile.STATE_ACTIVE
@@ -71,13 +77,13 @@ class VektorLogTileService : TileService() {
             TrackingState.PAUSED -> {
                 tile.state = Tile.STATE_INACTIVE
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                    tile.subtitle = getString(R.string.status_paused)
+                    tile.subtitle = l10n.getString(R.string.status_paused)
                 }
             }
             TrackingState.IDLE -> {
                 tile.state = Tile.STATE_INACTIVE
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                    tile.subtitle = getString(R.string.status_ready)
+                    tile.subtitle = l10n.getString(R.string.status_ready)
                 }
             }
         }

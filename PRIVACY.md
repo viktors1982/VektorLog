@@ -19,7 +19,7 @@ VektorLog is designed from the ground up as a **100% local-first, privacy-respec
 - `POST_NOTIFICATIONS`: Used for the ongoing tracking notification and optional geofence / low-battery alerts.
 - `SYSTEM_ALERT_WINDOW`: Optional; used only if you enable the Floating Telemetry HUD overlay.
 - `RECEIVE_BOOT_COMPLETED`: Detects interrupted tracks across device restarts so you can safely resume.
-- `REQUEST_IGNORE_BATTERY_OPTIMIZATIONS`: Optional user-initiated link to prevent aggressive OEM background kills.
+- Battery optimization guidance uses Android's standard `ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS` system screen without requesting the restricted `REQUEST_IGNORE_BATTERY_OPTIMIZATIONS` permission.
 
 ## 4. Privacy Zones & Data Portability
 - You may define **Privacy Zones** (e.g., Home, Work). When enabled, exporting tracks to GPX, KML, GeoJSON, CSV, or OLED Route Story Card PNG automatically strips all points and waypoints inside those circles.
