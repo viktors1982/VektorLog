@@ -130,6 +130,16 @@ class LocationTrackerService : LifecycleService(), LocationListenerCompat, Senso
     private var lastSplitStepM: Double = 0.0
     private var lastAudioCuesEnabled: Boolean = false
     private var lastOffRouteAlertMs: Long = 0L
+    private var lastGhostTrackId: Long? = null
+    private var lastGhostPointsRef: List<TrackPointEntity>? = null
+    private var lastGhostProgressDistM: Double? = null
+
+    private fun resetGhostTrackingState() {
+        lastGhostTrackId = null
+        lastGhostPointsRef = null
+        lastGhostProgressDistM = null
+        lastOffRouteAlertMs = 0L
+    }
 
     override fun attachBaseContext(newBase: Context) {
         super.attachBaseContext(AppLocaleManager.wrapContext(newBase))
@@ -396,7 +406,7 @@ class LocationTrackerService : LifecycleService(), LocationListenerCompat, Senso
                 lastAnnouncedSplitMovingMs = analytics.movingDurationMs
                 lastSplitStepM = stepM
                 lastAudioCuesEnabled = currentSettings.audioSplitCuesEnabled
-                lastOffRouteAlertMs = 0L
+                resetGhostTrackingState()
                 startLat = track.startLat ?: pts.firstOrNull()?.latitude
                 startLon = track.startLon ?: pts.firstOrNull()?.longitude
                 startAlt = pts.firstOrNull()?.altitudeM
@@ -475,7 +485,7 @@ class LocationTrackerService : LifecycleService(), LocationListenerCompat, Senso
                 lastAnnouncedSplitMovingMs = 0L
                 lastSplitStepM = currentSettings.audioSplitIntervalMeters.coerceAtLeast(250).toDouble()
                 lastAudioCuesEnabled = currentSettings.audioSplitCuesEnabled
-                lastOffRouteAlertMs = 0L
+                resetGhostTrackingState()
                 lastFixTimeMs = 0L
                 lastGpsFixTimeMs = 0L
                 lastMetadataFlushMs = 0L
@@ -555,6 +565,7 @@ class LocationTrackerService : LifecycleService(), LocationListenerCompat, Senso
             repository.finalizeActiveTrack(track.id, readBatteryPercent())
         }
         activeTrack = null
+        resetGhostTrackingState()
         repository.setTrackingState(TrackingState.IDLE)
         repository.updateGhostRouteStatus(null)
         repository.updateLiveTelemetry(
@@ -876,7 +887,8 @@ class LocationTrackerService : LifecycleService(), LocationListenerCompat, Senso
             lastAnnouncedSplitMovingMs = 0L
             lastSplitStepM = settings.audioSplitIntervalMeters.coerceAtLeast(250).toDouble()
             lastAudioCuesEnabled = settings.audioSplitCuesEnabled
-            lastOffRouteAlertMs = 0L
+            resetGhostTrackingState()
+            repository.updateGhostRouteStatus(null)
             lastFixTimeMs = 0L
             lastGpsFixTimeMs = 0L
             lastMetadataFlushMs = 0L
@@ -1058,6 +1070,12 @@ class LocationTrackerService : LifecycleService(), LocationListenerCompat, Senso
         val ghostTrack = repository.ghostTrack.value
         val ghostPoints = repository.ghostTrackPoints.value
         if (ghostTrack != null && ghostPoints.size >= 2) {
+            if (lastGhostTrackId != ghostTrack.id || lastGhostPointsRef !== ghostPoints) {
+                lastGhostTrackId = ghostTrack.id
+                lastGhostPointsRef = ghostPoints
+                lastOffRouteAlertMs = 0L
+                lastGhostProgressDistM = if (trackDistanceM < 50.0) 0.0 else null
+            }
             val ghostStatus = GhostRouteEngine.evaluate(
                 ghostTrackId = ghostTrack.id,
                 ghostTrackName = ghostTrack.name,
@@ -1065,8 +1083,12 @@ class LocationTrackerService : LifecycleService(), LocationListenerCompat, Senso
                 currentLat = accepted.latitude,
                 currentLon = accepted.longitude,
                 currentElapsedMs = totalDur,
-                offRouteThresholdM = settings.offRouteAlertMeters.toDouble()
+                offRouteThresholdM = settings.offRouteAlertMeters.toDouble(),
+                previousProgressDistM = lastGhostProgressDistM
             )
+            if (ghostStatus != null && !ghostStatus.isOffRoute) {
+                lastGhostProgressDistM = ghostStatus.progressDistanceM
+            }
             repository.updateGhostRouteStatus(ghostStatus)
             if (ghostStatus != null && ghostStatus.isOffRoute && settings.offRouteAlertEnabled &&
                 fix.timestampMs - lastOffRouteAlertMs >= 45_000L
@@ -1081,8 +1103,11 @@ class LocationTrackerService : LifecycleService(), LocationListenerCompat, Senso
                     audioCueCoach.announceOffRoute(ghostStatus.offRouteDistanceM, settings.unitSystem)
                 }
             }
-        } else if (repository.ghostRouteStatus.value != null) {
-            repository.updateGhostRouteStatus(null)
+        } else {
+            resetGhostTrackingState()
+            if (repository.ghostRouteStatus.value != null) {
+                repository.updateGhostRouteStatus(null)
+            }
         }
 
         // Trigger Hands-Free TTS Audio Split Cues on whole distance milestones
@@ -1358,6 +1383,7 @@ class LocationTrackerService : LifecycleService(), LocationListenerCompat, Senso
         unregisterGnssCallback()
         floatingHud.hide()
         audioCueCoach.shutdown()
+        resetGhostTrackingState()
         isForegroundStarted = false
         repository.setServiceRunning(false)
         super.onDestroy()

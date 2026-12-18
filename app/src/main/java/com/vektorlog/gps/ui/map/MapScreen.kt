@@ -373,8 +373,9 @@ fun MapScreen(
                 val tiles = explorerTiles
                 if (tiles != null) {
                     Text(
-                        text = stringResource(
-                            R.string.map_tiles_summary_fmt,
+                        text = pluralStringResource(
+                            R.plurals.map_tiles_summary_fmt,
+                            tiles.totalTilesZ14,
                             tiles.totalTilesZ14,
                             tiles.maxSquareSize,
                             tiles.maxClusterSize,

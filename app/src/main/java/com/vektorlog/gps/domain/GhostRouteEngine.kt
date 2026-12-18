@@ -14,16 +14,30 @@ data class GhostRouteStatus(
     val remainingElevationGainM: Double,
     val ghostAheadOrBehindSec: Long?, // positive = user AHEAD of ghost, negative = BEHIND ghost
     val ghostPosition: GeoPoint?,     // virtual ghost location at user's current elapsed time
-    val nearestPointOnRoute: GeoPoint
+    val nearestPointOnRoute: GeoPoint,
+    val progressDistanceM: Double = 0.0
 )
 
 /**
  * Real-time GPX Reference Route Follower, Off-Route Deviation Guard & Virtual Ghost Pacer:
  * - Projects live GPS coordinates onto the reference polyline segments
+ * - Uses forward-biased local continuity around `previousProgressDistM` so out-and-back
+ *   and figure-8 routes stay locked on the active leg instead of jumping across overlaps
  * - Computes exact perpendicular off-route distance, progress %, remaining distance & remaining climb
  * - Computes Virtual Ghost position at user's current elapsed time & ahead/behind time delta (seconds)
  */
 object GhostRouteEngine {
+
+    private const val FORWARD_PROGRESS_PENALTY = 0.15
+    private const val BACKWARD_PROGRESS_PENALTY = 0.60
+
+    private data class CandidateMatch(
+        val segIdx: Int,
+        val distanceM: Double,
+        val t: Double,
+        val progressDistM: Double,
+        val nearest: GeoPoint
+    )
 
     fun evaluate(
         ghostTrackId: Long,
@@ -32,11 +46,19 @@ object GhostRouteEngine {
         currentLat: Double,
         currentLon: Double,
         currentElapsedMs: Long,
-        offRouteThresholdM: Double = 35.0
+        offRouteThresholdM: Double = 35.0,
+        previousProgressDistM: Double? = null
     ): GhostRouteStatus? {
         if (referencePoints.size < 2 || !currentLat.isFinite() || !currentLon.isFinite()) return null
 
+        val effectiveThresholdM = if (offRouteThresholdM.isFinite() && offRouteThresholdM >= 0.0) {
+            offRouteThresholdM
+        } else {
+            35.0
+        }
+
         val n = referencePoints.size
+        val segCount = n - 1
         val cumDist = DoubleArray(n)
         for (i in 1 until n) {
             cumDist[i] = cumDist[i - 1] + GeoMath.distanceMeters(
@@ -44,26 +66,126 @@ object GhostRouteEngine {
                 referencePoints[i].latitude, referencePoints[i].longitude
             )
         }
-        val totalDist = cumDist[n - 1].coerceAtLeast(1.0)
+        val rawTotalDist = cumDist[n - 1]
+        val totalDist = rawTotalDist.coerceAtLeast(1.0)
 
-        var bestDistM = Double.POSITIVE_INFINITY
-        var bestProgressDistM = 0.0
-        var bestSegIdx = 0
-        var bestFrac = 0.0
-        var bestNearest = GeoPoint(referencePoints[0].latitude, referencePoints[0].longitude)
-
-        for (i in 0 until n - 1) {
+        val projections = Array(segCount) { i ->
             val a = referencePoints[i]
             val b = referencePoints[i + 1]
-            val proj = projectOntoSegment(currentLat, currentLon, a.latitude, a.longitude, b.latitude, b.longitude)
-            if (proj.distanceM < bestDistM) {
-                bestDistM = proj.distanceM
-                bestSegIdx = i
-                bestFrac = proj.t
-                bestNearest = GeoPoint(proj.projLat, proj.projLon)
-                bestProgressDistM = cumDist[i] + (cumDist[i + 1] - cumDist[i]) * proj.t
+            projectOntoSegment(currentLat, currentLon, a.latitude, a.longitude, b.latitude, b.longitude)
+        }
+
+        var globalBest: CandidateMatch? = null
+        for (i in 0 until segCount) {
+            val proj = projections[i]
+            if (globalBest == null || proj.distanceM < globalBest.distanceM) {
+                val segLen = cumDist[i + 1] - cumDist[i]
+                globalBest = CandidateMatch(
+                    segIdx = i,
+                    distanceM = proj.distanceM,
+                    t = proj.t,
+                    progressDistM = cumDist[i] + segLen * proj.t,
+                    nearest = GeoPoint(proj.projLat, proj.projLon)
+                )
             }
         }
+        val fallbackBest = globalBest ?: return null
+
+        val chosen = if (previousProgressDistM != null && previousProgressDistM.isFinite()) {
+            val prevDist = previousProgressDistM.coerceIn(0.0, rawTotalDist)
+            val backwardWindowM = (effectiveThresholdM * 2.0).coerceIn(60.0, 150.0)
+            val forwardWindowM = (effectiveThresholdM * 10.0).coerceIn(350.0, 600.0)
+            val windowMin = (prevDist - backwardWindowM).coerceAtLeast(0.0)
+            val windowMax = (prevDist + forwardWindowM).coerceAtMost(rawTotalDist)
+
+            var lastNonDegenerateIdx = -1
+            for (i in segCount - 1 downTo 0) {
+                if (cumDist[i + 1] - cumDist[i] > 1e-6) {
+                    lastNonDegenerateIdx = i
+                    break
+                }
+            }
+
+            var bestLocalOnRoute: CandidateMatch? = null
+            var bestLocalOnRouteScore = Double.POSITIVE_INFINITY
+            var bestGlobalOnRoute: CandidateMatch? = null
+            var bestGlobalOnRouteScore = Double.POSITIVE_INFINITY
+            var bestLocalAny: CandidateMatch? = null
+            var bestLocalAnyScore = Double.POSITIVE_INFINITY
+
+            var prevNonDegenerateT = Double.NaN
+            for (i in 0 until segCount) {
+                val segLen = cumDist[i + 1] - cumDist[i]
+                if (segLen <= 1e-6) continue
+
+                val proj = projections[i]
+                val isInteriorMin = proj.t > 1e-9 && proj.t < 1.0 - 1e-9
+                val isStartVertexMin = proj.t <= 1e-9 && (prevNonDegenerateT.isNaN() || prevNonDegenerateT >= 1.0 - 1e-9)
+                val isEndVertexMin = proj.t >= 1.0 - 1e-9 && i == lastNonDegenerateIdx
+                prevNonDegenerateT = proj.t
+
+                if (!isInteriorMin && !isStartVertexMin && !isEndVertexMin) continue
+
+                val progressDistM = cumDist[i] + segLen * proj.t
+                val delta = progressDistM - prevDist
+                val continuityPenalty = if (delta >= 0.0) {
+                    delta * FORWARD_PROGRESS_PENALTY
+                } else {
+                    (-delta) * BACKWARD_PROGRESS_PENALTY
+                }
+                val score = proj.distanceM + continuityPenalty
+                val inWindow = progressDistM >= windowMin - 1e-6 && progressDistM <= windowMax + 1e-6
+
+                if (proj.distanceM <= effectiveThresholdM) {
+                    if (inWindow && score < bestLocalOnRouteScore) {
+                        bestLocalOnRouteScore = score
+                        bestLocalOnRoute = CandidateMatch(
+                            segIdx = i,
+                            distanceM = proj.distanceM,
+                            t = proj.t,
+                            progressDistM = progressDistM,
+                            nearest = GeoPoint(proj.projLat, proj.projLon)
+                        )
+                    }
+                    if (score < bestGlobalOnRouteScore) {
+                        bestGlobalOnRouteScore = score
+                        bestGlobalOnRoute = CandidateMatch(
+                            segIdx = i,
+                            distanceM = proj.distanceM,
+                            t = proj.t,
+                            progressDistM = progressDistM,
+                            nearest = GeoPoint(proj.projLat, proj.projLon)
+                        )
+                    }
+                }
+                if (inWindow && score < bestLocalAnyScore) {
+                    bestLocalAnyScore = score
+                    bestLocalAny = CandidateMatch(
+                        segIdx = i,
+                        distanceM = proj.distanceM,
+                        t = proj.t,
+                        progressDistM = progressDistM,
+                        nearest = GeoPoint(proj.projLat, proj.projLon)
+                    )
+                }
+            }
+
+            when {
+                bestLocalOnRoute != null -> bestLocalOnRoute
+                bestGlobalOnRoute != null -> bestGlobalOnRoute
+                fallbackBest.distanceM <= effectiveThresholdM -> fallbackBest
+                bestLocalAny != null && bestLocalAny.distanceM <= fallbackBest.distanceM + effectiveThresholdM -> bestLocalAny
+                else -> fallbackBest
+            }
+        } else {
+            fallbackBest
+        }
+
+        val bestDistM = chosen.distanceM
+        val bestSegIdx = chosen.segIdx
+        val bestFrac = chosen.t
+        val bestNearest = chosen.nearest
+        val bestProgressDistM = chosen.progressDistM
 
         val progress = (bestProgressDistM / totalDist).toFloat().coerceIn(0f, 1f)
         val remainingDist = (totalDist - bestProgressDistM).coerceAtLeast(0.0)
@@ -95,13 +217,14 @@ object GhostRouteEngine {
             ghostTrackId = ghostTrackId,
             ghostTrackName = ghostTrackName,
             offRouteDistanceM = bestDistM,
-            isOffRoute = bestDistM > offRouteThresholdM,
+            isOffRoute = bestDistM > effectiveThresholdM,
             progressFraction = progress,
             remainingDistanceM = remainingDist,
             remainingElevationGainM = remGain,
             ghostAheadOrBehindSec = deltaSec,
             ghostPosition = ghostPos,
-            nearestPointOnRoute = bestNearest
+            nearestPointOnRoute = bestNearest,
+            progressDistanceM = bestProgressDistM
         )
     }
 

@@ -367,9 +367,18 @@ fun InsightsScreen(
                     }
                     Text(
                         text = if (temporal.peakHourOfDay != null) {
-                            stringResource(R.string.insights_calendar_meta_fmt, temporal.activeDaysIn91, temporal.peakHourOfDay)
+                            pluralStringResource(
+                                R.plurals.insights_calendar_meta_fmt,
+                                temporal.activeDaysIn91,
+                                temporal.activeDaysIn91,
+                                temporal.peakHourOfDay
+                            )
                         } else {
-                            stringResource(R.string.insights_calendar_meta_no_peak_fmt, temporal.activeDaysIn91)
+                            pluralStringResource(
+                                R.plurals.insights_calendar_meta_no_peak_fmt,
+                                temporal.activeDaysIn91,
+                                temporal.activeDaysIn91
+                            )
                         },
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant

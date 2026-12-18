@@ -134,7 +134,6 @@
     <string name="live_accuracy">Accuracy</string>
     <string name="live_grade">Grade</string>
     <string name="live_points">Points</string>
-    <string name="live_filtered">Filtered</string>
     <string name="live_battery">Battery</string>
     <string name="live_tap_full_map">Tap for Full Map ↗</string>
     <string name="live_gnss_skyplot">GNSS Satellite Skyplot</string>
@@ -334,7 +333,6 @@
     <string name="settings_section_data">Universal Import &amp; Backup</string>
     <string name="settings_retention_title">History Auto-Retention</string>
     <string name="settings_retention_forever">Forever</string>
-    <string name="settings_import_file">Import GPX / KML / GeoJSON / Google Timeline</string>
     <string name="settings_importing">Importing…</string>
     <string name="settings_import_failed">Failed to read selected file</string>
     <string name="settings_import_empty_fmt">Import (%1$s): %2$s</string>
@@ -414,7 +412,10 @@
 
     <!-- v2.0 Boost: Map Explorer Tiles -->
     <string name="map_layer_explorer_tiles">Tiles Z14</string>
-    <string name="map_tiles_summary_fmt">Z14: %1$d tiles • Max Square %2$d×%2$d • Cluster %3$d • Z17: %4$d</string>
+    <plurals name="map_tiles_summary_fmt">
+        <item quantity="one">Z14: %1$d tile • Max Square %2$d×%2$d • Cluster %3$d • Z17: %4$d</item>
+        <item quantity="other">Z14: %1$d tiles • Max Square %2$d×%2$d • Cluster %3$d • Z17: %4$d</item>
+    </plurals>
 
     <!-- v2.0 Boost: Track Detail Super-Analytics -->
     <string name="track_follow_ghost">Follow as Ghost / Reference Route</string>
@@ -455,15 +456,21 @@
     <string name="track_kinematics_title">Kinematics, G-Force &amp; Eco-Score</string>
     <string name="track_kinematics_score_fmt">Smoothness %1$d/100</string>
     <string name="track_kinematics_peaks_fmt">Accel %1$.2fG • Brake %2$.2fG • Lat %3$.2fG</string>
-    <string name="track_kinematics_events_fmt">Harsh: %1$d Accel • %2$d Brake • %3$d Corner • PKE %4$.2f</string>
+    <string name="track_kinematics_events_fmt">Harsh: Accel %1$d • Brake %2$d • Corner %3$d • PKE %4$.2f</string>
 
     <string name="track_laps_title">Auto-Detected Circuit Laps</string>
-    <string name="track_laps_summary_fmt">%1$d laps • Consistency %2$d%%</string>
+    <plurals name="track_laps_summary_fmt">
+        <item quantity="one">%1$d lap • Consistency %2$d%%</item>
+        <item quantity="other">%1$d laps • Consistency %2$d%%</item>
+    </plurals>
     <string name="track_lap_row_fmt">Lap #%1$d • %2$s • %3$s • %4$s</string>
     <string name="track_lap_fastest_badge">FASTEST</string>
 
     <string name="track_matches_title">Matched Routes &amp; Segment PRs</string>
-    <string name="track_matches_rank_fmt">Rank #%1$d of %2$d efforts</string>
+    <plurals name="track_matches_rank_fmt">
+        <item quantity="one">Rank #%1$d of %2$d effort</item>
+        <item quantity="other">Rank #%1$d of %2$d efforts</item>
+    </plurals>
     <string name="track_matches_pr_badge">PERSONAL BEST</string>
     <string name="track_matches_delta_fmt">+%1$s vs PR • %2$d%% match</string>
     <string name="track_matches_reversed">Reversed</string>
@@ -512,8 +519,14 @@
     </plurals>
 
     <string name="insights_calendar_title">90-Day Consistency &amp; Circadian Rhythm</string>
-    <string name="insights_calendar_meta_fmt">%1$d active days / 91d • Peak hour %2$02d:00</string>
-    <string name="insights_calendar_meta_no_peak_fmt">%1$d active days / 91d</string>
+    <plurals name="insights_calendar_meta_fmt">
+        <item quantity="one">%1$d active day / 91d • Peak hour %2$02d:00</item>
+        <item quantity="other">%1$d active days / 91d • Peak hour %2$02d:00</item>
+    </plurals>
+    <plurals name="insights_calendar_meta_no_peak_fmt">
+        <item quantity="one">%1$d active day / 91d</item>
+        <item quantity="other">%1$d active days / 91d</item>
+    </plurals>
 
     <string name="insights_carbon_title">Carbon Footprint &amp; Eco Mobility</string>
     <string name="insights_carbon_emitted_fmt">Emitted: %1$.1f kg CO₂e</string>

@@ -63,6 +63,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.IntSize
@@ -754,7 +755,12 @@ fun TrackDetailScreen(
                             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                                 Text(stringResource(R.string.track_laps_title), fontWeight = FontWeight.Bold)
                                 Text(
-                                    text = stringResource(R.string.track_laps_summary_fmt, lapRes.laps.size, lapRes.lapConsistencyPct),
+                                    text = pluralStringResource(
+                                        R.plurals.track_laps_summary_fmt,
+                                        lapRes.laps.size,
+                                        lapRes.laps.size,
+                                        lapRes.lapConsistencyPct
+                                    ),
                                     fontSize = 11.sp,
                                     color = VektorColors.Cyan
                                 )
@@ -802,7 +808,12 @@ fun TrackDetailScreen(
                                     text = if (rm.isPersonalBest) {
                                         stringResource(R.string.track_matches_pr_badge)
                                     } else {
-                                        stringResource(R.string.track_matches_rank_fmt, rm.currentTrackRank, rm.totalMatchedEfforts)
+                                        pluralStringResource(
+                                            R.plurals.track_matches_rank_fmt,
+                                            rm.totalMatchedEfforts,
+                                            rm.currentTrackRank,
+                                            rm.totalMatchedEfforts
+                                        )
                                     },
                                     fontSize = 11.sp,
                                     fontWeight = FontWeight.Bold,

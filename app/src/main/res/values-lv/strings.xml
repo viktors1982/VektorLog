@@ -135,7 +135,6 @@
     <string name="live_accuracy">Precizitāte</string>
     <string name="live_grade">Slīpums</string>
     <string name="live_points">Punkti</string>
-    <string name="live_filtered">Filtrēti</string>
     <string name="live_battery">Baterija</string>
     <string name="live_tap_full_map">Atvērt pilnu karti ↗</string>
     <string name="live_gnss_skyplot">GNSS satelītu radars</string>
@@ -343,7 +342,6 @@
     <string name="settings_section_data">Universālais imports un rezerves kopija</string>
     <string name="settings_retention_title">Vēstures glabāšanas ilgums</string>
     <string name="settings_retention_forever">Mūžīgi</string>
-    <string name="settings_import_file">Importēt GPX / KML / GeoJSON / Google Timeline</string>
     <string name="settings_importing">Importē…</string>
     <string name="settings_import_failed">Neizdevās nolasīt izvēlēto failu</string>
     <string name="settings_import_empty_fmt">Imports (%1$s): %2$s</string>
@@ -425,7 +423,11 @@
 
     <!-- v2.0 Boost: Map Explorer Tiles -->
     <string name="map_layer_explorer_tiles">Flīzes Z14</string>
-    <string name="map_tiles_summary_fmt">Z14: %1$d flīzes • Maks. kvadrāts %2$d×%2$d • Klasteris %3$d • Z17: %4$d</string>
+    <plurals name="map_tiles_summary_fmt">
+        <item quantity="zero">Z14: %1$d flīžu • Maks. kvadrāts %2$d×%2$d • Klasteris %3$d • Z17: %4$d</item>
+        <item quantity="one">Z14: %1$d flīze • Maks. kvadrāts %2$d×%2$d • Klasteris %3$d • Z17: %4$d</item>
+        <item quantity="other">Z14: %1$d flīzes • Maks. kvadrāts %2$d×%2$d • Klasteris %3$d • Z17: %4$d</item>
+    </plurals>
 
     <!-- v2.0 Boost: Track Detail Super-Analytics -->
     <string name="track_follow_ghost">Sekot kā ēnas / references maršrutam</string>
@@ -466,15 +468,23 @@
     <string name="track_kinematics_title">Kinemātika, G-spēks un Eko-indekss</string>
     <string name="track_kinematics_score_fmt">Plūdenums %1$d/100</string>
     <string name="track_kinematics_peaks_fmt">Paātr. %1$.2fG • Bremz. %2$.2fG • Sānu %3$.2fG</string>
-    <string name="track_kinematics_events_fmt">Asi: %1$d paātr. • %2$d bremz. • %3$d pagriez. • PKE %4$.2f</string>
+    <string name="track_kinematics_events_fmt">Asi: paātr. %1$d • bremz. %2$d • pagriez. %3$d • PKE %4$.2f</string>
 
     <string name="track_laps_title">Automātiski noteiktie apļi</string>
-    <string name="track_laps_summary_fmt">%1$d apļi • Stabilitāte %2$d%%</string>
+    <plurals name="track_laps_summary_fmt">
+        <item quantity="zero">%1$d apļu • Stabilitāte %2$d%%</item>
+        <item quantity="one">%1$d aplis • Stabilitāte %2$d%%</item>
+        <item quantity="other">%1$d apļi • Stabilitāte %2$d%%</item>
+    </plurals>
     <string name="track_lap_row_fmt">Aplis #%1$d • %2$s • %3$s • %4$s</string>
     <string name="track_lap_fastest_badge">ĀTRĀKAIS</string>
 
     <string name="track_matches_title">Līdzīgie maršruti un personīgie PR</string>
-    <string name="track_matches_rank_fmt">#%1$d. vieta no %2$d mēģinājumiem</string>
+    <plurals name="track_matches_rank_fmt">
+        <item quantity="zero">#%1$d. vieta no %2$d mēģinājumiem</item>
+        <item quantity="one">#%1$d. vieta no %2$d mēģinājuma</item>
+        <item quantity="other">#%1$d. vieta no %2$d mēģinājumiem</item>
+    </plurals>
     <string name="track_matches_pr_badge">PERSONĪGAIS REKORDS</string>
     <string name="track_matches_delta_fmt">+%1$s pret PR • %2$d%% sakritība</string>
     <string name="track_matches_reversed">Pretējā virzienā</string>
@@ -525,8 +535,16 @@
     </plurals>
 
     <string name="insights_calendar_title">90 dienu regularitāte un diennakts ritms</string>
-    <string name="insights_calendar_meta_fmt">%1$d aktīvas dienas / 91d • Aktīvākā stunda %2$02d:00</string>
-    <string name="insights_calendar_meta_no_peak_fmt">%1$d aktīvas dienas / 91d</string>
+    <plurals name="insights_calendar_meta_fmt">
+        <item quantity="zero">%1$d aktīvu dienu / 91d • Aktīvākā stunda %2$02d:00</item>
+        <item quantity="one">%1$d aktīva diena / 91d • Aktīvākā stunda %2$02d:00</item>
+        <item quantity="other">%1$d aktīvas dienas / 91d • Aktīvākā stunda %2$02d:00</item>
+    </plurals>
+    <plurals name="insights_calendar_meta_no_peak_fmt">
+        <item quantity="zero">%1$d aktīvu dienu / 91d</item>
+        <item quantity="one">%1$d aktīva diena / 91d</item>
+        <item quantity="other">%1$d aktīvas dienas / 91d</item>
+    </plurals>
 
     <string name="insights_carbon_title">Oglekļa pēda un aktīvā mobilitāte</string>
     <string name="insights_carbon_emitted_fmt">Izmeši: %1$.1f kg CO₂e</string>

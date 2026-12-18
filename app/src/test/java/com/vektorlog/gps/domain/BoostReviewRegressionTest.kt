@@ -438,4 +438,269 @@ class BoostReviewRegressionTest {
         )
         assertEquals(listOf(2L, 3L), candidates)
     }
+
+    @Test
+    fun ghostRouteEngine_outAndBackStaysLockedOnOutboundLegAndAdvancesOntoReturnAfterTurnaround() {
+        val lat0 = 56.95
+        val lon0 = 24.10
+        val degPerMLat = 1.0 / 111_132.92
+        val degPerMLon = 1.0 / (111_319.49 * cos(Math.toRadians(lat0)))
+        val t0 = 1_700_000_000_000L
+
+        // 2 km out-and-back: outbound 0..1000m North at lon0, turnaround at 1000m,
+        // return 1000..2000m South offset 3m East (realistic GPS parallel overlap).
+        val refPts = mutableListOf<TrackPointEntity>()
+        for (i in 0..20) {
+            val d = i * 50.0
+            refPts.add(
+                TrackPointEntity(
+                    trackId = 42L,
+                    timestampMs = t0 + (d * 200.0).toLong(), // 5 m/s
+                    latitude = lat0 + d * degPerMLat,
+                    longitude = lon0,
+                    altitudeM = 10.0 + d * 0.02
+                )
+            )
+        }
+        for (i in 1..20) {
+            val backFromTurn = i * 50.0
+            val physNorthM = 1000.0 - backFromTurn
+            val totalRouteM = 1000.0 + backFromTurn
+            refPts.add(
+                TrackPointEntity(
+                    trackId = 42L,
+                    timestampMs = t0 + (totalRouteM * 200.0).toLong(),
+                    latitude = lat0 + physNorthM * degPerMLat,
+                    longitude = lon0 + 3.0 * degPerMLon,
+                    altitudeM = 10.0 + physNorthM * 0.02
+                )
+            )
+        }
+
+        // Outbound leg: user runs 2.5m East of outbound (only 0.5m from RETURN leg!).
+        // Without continuity hint, global nearest would immediately jump to the return leg.
+        var prevProgress: Double? = 0.0
+        val outboundStepsM = listOf(50.0, 150.0, 350.0, 550.0, 800.0, 940.0, 975.0, 1000.0)
+        for (stepM in outboundStepsM) {
+            val status = GhostRouteEngine.evaluate(
+                ghostTrackId = 42L,
+                ghostTrackName = "Out & Back 2K",
+                referencePoints = refPts,
+                currentLat = lat0 + stepM * degPerMLat,
+                currentLon = lon0 + 2.5 * degPerMLon,
+                currentElapsedMs = (stepM * 200.0).toLong(),
+                offRouteThresholdM = 35.0,
+                previousProgressDistM = prevProgress
+            )
+            assertNotNull(status)
+            assertFalse("Outbound at ${stepM}m must be on-route", status!!.isOffRoute)
+            assertEquals(
+                "Outbound at ${stepM}m must stay on outbound leg, not jump to return leg",
+                stepM,
+                status.progressDistanceM,
+                10.0
+            )
+            assertTrue("Progress fraction (${status.progressFraction}) must stay <= 0.51 on outbound", status.progressFraction <= 0.51f)
+            prevProgress = status.progressDistanceM
+        }
+
+        // Return leg: user runs 0.5m East of outbound (2.5m from return leg — closer to OUTBOUND!).
+        // After turnaround (prevProgress ~ 1000m), engine must advance cleanly onto return leg.
+        val returnPhysNorthStepsM = listOf(975.0, 940.0, 800.0, 500.0, 150.0, 0.0)
+        for (physNorthM in returnPhysNorthStepsM) {
+            val expectedRouteM = 2000.0 - physNorthM
+            val status = GhostRouteEngine.evaluate(
+                ghostTrackId = 42L,
+                ghostTrackName = "Out & Back 2K",
+                referencePoints = refPts,
+                currentLat = lat0 + physNorthM * degPerMLat,
+                currentLon = lon0 + 0.5 * degPerMLon,
+                currentElapsedMs = (expectedRouteM * 200.0).toLong(),
+                offRouteThresholdM = 35.0,
+                previousProgressDistM = prevProgress
+            )
+            assertNotNull(status)
+            assertFalse("Return at route ${expectedRouteM}m must be on-route", status!!.isOffRoute)
+            assertEquals(
+                "Return at physical ${physNorthM}m must stay on return leg (~${expectedRouteM}m)",
+                expectedRouteM,
+                status.progressDistanceM,
+                10.0
+            )
+            assertTrue("Progress fraction (${status.progressFraction}) must advance past 0.5 on return", status.progressFraction > 0.5f)
+            prevProgress = status.progressDistanceM
+        }
+
+        // Missing the exact turnaround vertex (e.g. coarse 15s sampling: 960m outbound -> 920m physical = 1080m return)
+        val skippedTurnaround = GhostRouteEngine.evaluate(
+            ghostTrackId = 42L,
+            ghostTrackName = "Out & Back 2K",
+            referencePoints = refPts,
+            currentLat = lat0 + 920.0 * degPerMLat,
+            currentLon = lon0 + 0.5 * degPerMLon,
+            currentElapsedMs = 216_000L,
+            offRouteThresholdM = 35.0,
+            previousProgressDistM = 960.0
+        )
+        assertNotNull(skippedTurnaround)
+        assertEquals("Coarse step past turnaround must transition onto return leg (~1080m)", 1080.0, skippedTurnaround!!.progressDistanceM, 10.0)
+
+        // Temporary off-route detour (80m East near 400m outbound): return is 77m vs outbound 80m,
+        // yet progress must remain anchored near 400m instead of flipping to 1600m.
+        val detour = GhostRouteEngine.evaluate(
+            ghostTrackId = 42L,
+            ghostTrackName = "Out & Back 2K",
+            referencePoints = refPts,
+            currentLat = lat0 + 400.0 * degPerMLat,
+            currentLon = lon0 + 80.0 * degPerMLon,
+            currentElapsedMs = 90_000L,
+            offRouteThresholdM = 35.0,
+            previousProgressDistM = 400.0
+        )
+        assertNotNull(detour)
+        assertTrue("80m lateral detour must flag off-route", detour!!.isOffRoute)
+        assertEquals("Off-route detour near 400m must stay anchored to outbound leg", 400.0, detour.progressDistanceM, 15.0)
+
+        // Global fallback after a long GPS dropout / shortcut (1100m -> 1500m on return leg, outside 350m window)
+        val reacquired = GhostRouteEngine.evaluate(
+            ghostTrackId = 42L,
+            ghostTrackName = "Out & Back 2K",
+            referencePoints = refPts,
+            currentLat = lat0 + 500.0 * degPerMLat,
+            currentLon = lon0 + 3.0 * degPerMLon,
+            currentElapsedMs = 300_000L,
+            offRouteThresholdM = 35.0,
+            previousProgressDistM = 1100.0
+        )
+        assertNotNull(reacquired)
+        assertFalse(reacquired!!.isOffRoute)
+        assertEquals("Global fallback must re-acquire route at ~1500m", 1500.0, reacquired.progressDistanceM, 10.0)
+
+        // Long 500m outbound GPS dropout (250m -> 750m) where return leg at 1250m is 2m closer laterally:
+        // Continuity-scored global fallback must still pick outbound 750m over 1250m.
+        val outboundDropout = GhostRouteEngine.evaluate(
+            ghostTrackId = 42L,
+            ghostTrackName = "Out & Back 2K",
+            referencePoints = refPts,
+            currentLat = lat0 + 750.0 * degPerMLat,
+            currentLon = lon0 + 2.5 * degPerMLon,
+            currentElapsedMs = 150_000L,
+            offRouteThresholdM = 35.0,
+            previousProgressDistM = 250.0
+        )
+        assertNotNull(outboundDropout)
+        assertFalse(outboundDropout!!.isOffRoute)
+        assertEquals("500m outbound GPS dropout must still lock onto 750m outbound", 750.0, outboundDropout.progressDistanceM, 10.0)
+
+        // Non-finite continuity hint must safely fall back without NaN outputs
+        val nanHint = GhostRouteEngine.evaluate(
+            ghostTrackId = 42L,
+            ghostTrackName = "Out & Back 2K",
+            referencePoints = refPts,
+            currentLat = lat0 + 500.0 * degPerMLat,
+            currentLon = lon0,
+            currentElapsedMs = 100_000L,
+            offRouteThresholdM = 35.0,
+            previousProgressDistM = Double.NaN
+        )
+        assertNotNull(nanHint)
+        assertTrue(nanHint!!.progressDistanceM.isFinite())
+    }
+
+    @Test
+    fun ghostRouteEngine_figureEightIntersectionLocksActivePassAndDenseLineHasUnbiasedProjection() {
+        val lat0 = 56.95
+        val lon0 = 24.10
+        val degPerMLat = 1.0 / 111_132.92
+        val degPerMLon = 1.0 / (111_319.49 * cos(Math.toRadians(lat0)))
+        val t0 = 1_700_000_000_000L
+
+        // Figure-8 crossing at (0m N, 0m E):
+        // Pass 1 goes West->East through (-200,0) -> (0,0) -> (+200,0) [crossing at 200m]
+        // Upper loop: (+200,0) -> (+200,+300) -> (0,+300) [length 500m, cum 900m]
+        // Pass 2 goes North->South through (0,+300) -> (0,0) -> (0,-200) [crossing at 1200m]
+        val waypointsM = listOf(
+            -200.0 to 0.0,
+            -100.0 to 0.0,
+            0.0 to 0.0,
+            100.0 to 0.0,
+            200.0 to 0.0,
+            200.0 to 150.0,
+            200.0 to 300.0,
+            100.0 to 300.0,
+            0.0 to 300.0,
+            0.0 to 150.0,
+            0.0 to 0.0,
+            0.0 to -100.0,
+            0.0 to -200.0
+        )
+        var cumM = 0.0
+        val fig8Pts = waypointsM.mapIndexed { idx, (eastM, northM) ->
+            if (idx > 0) {
+                val (pe, pn) = waypointsM[idx - 1]
+                cumM += kotlin.math.hypot(eastM - pe, northM - pn)
+            }
+            TrackPointEntity(
+                trackId = 99L,
+                timestampMs = t0 + (cumM * 200.0).toLong(),
+                latitude = lat0 + northM * degPerMLat,
+                longitude = lon0 + eastM * degPerMLon
+            )
+        }
+
+        // Approaching intersection on Pass 1 (prevDist = 175m); GPS fix is (0m E, +4m N) which lies
+        // ON Pass 2 (0m off-route) and 4m from Pass 1! Must stay locked on Pass 1 (~200m).
+        val pass1 = GhostRouteEngine.evaluate(
+            ghostTrackId = 99L,
+            ghostTrackName = "Figure-8",
+            referencePoints = fig8Pts,
+            currentLat = lat0 + 4.0 * degPerMLat,
+            currentLon = lon0,
+            currentElapsedMs = 40_000L,
+            offRouteThresholdM = 35.0,
+            previousProgressDistM = 175.0
+        )
+        assertNotNull(pass1)
+        assertFalse(pass1!!.isOffRoute)
+        assertEquals("Pass 1 at figure-8 crossing must stay near 200m, not jump to 1200m", 200.0, pass1.progressDistanceM, 10.0)
+
+        // Approaching same intersection on Pass 2 (prevDist = 1175m); GPS fix is (+4m E, 0m N) which lies
+        // ON Pass 1 (0m off-route) and 4m from Pass 2! Must stay locked on Pass 2 (~1200m).
+        val pass2 = GhostRouteEngine.evaluate(
+            ghostTrackId = 99L,
+            ghostTrackName = "Figure-8",
+            referencePoints = fig8Pts,
+            currentLat = lat0,
+            currentLon = lon0 + 4.0 * degPerMLon,
+            currentElapsedMs = 240_000L,
+            offRouteThresholdM = 35.0,
+            previousProgressDistM = 1175.0
+        )
+        assertNotNull(pass2)
+        assertFalse(pass2!!.isOffRoute)
+        assertEquals("Pass 2 at figure-8 crossing must stay near 1200m, not jump back to 200m", 1200.0, pass2.progressDistanceM, 10.0)
+
+        // Dense 5m-spaced straight polyline: continuity scoring must NOT pull perpendicular projection backward
+        val denseStraight = (0..120).map { i ->
+            TrackPointEntity(
+                trackId = 100L,
+                timestampMs = t0 + i * 1_000L,
+                latitude = lat0 + i * 5.0 * degPerMLat,
+                longitude = lon0
+            )
+        }
+        val lateral = GhostRouteEngine.evaluate(
+            ghostTrackId = 100L,
+            ghostTrackName = "Dense Straight",
+            referencePoints = denseStraight,
+            currentLat = lat0 + 520.0 * degPerMLat,
+            currentLon = lon0 + 20.0 * degPerMLon,
+            currentElapsedMs = 104_000L,
+            offRouteThresholdM = 35.0,
+            previousProgressDistM = 500.0
+        )
+        assertNotNull(lateral)
+        assertEquals("Perpendicular projection must remain exact at 520m", 520.0, lateral!!.progressDistanceM, 1.5)
+        assertEquals("Lateral distance must remain exact at 20m", 20.0, lateral.offRouteDistanceM, 1.0)
+    }
 }
