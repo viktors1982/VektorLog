@@ -384,6 +384,8 @@
 
     <!-- Shareable Route Card -->
     <string name="card_redacted_notice">Maršruts slēpts (Privātuma zonā)</string>
+    <string name="card_privacy_hidden_notice">Maršruts slēpts (Privātuma vairogs)</string>
+    <string name="card_timestamp_anonymized">Laika zīmogs anonimizēts</string>
     <string name="card_stat_distance">DISTANCE</string>
     <string name="card_stat_duration">ILGUMS</string>
     <string name="card_stat_elev_gain">KĀPUMS</string>
@@ -392,6 +394,7 @@
     <string name="card_stat_points">PUNKTI</string>
     <string name="card_footer_telemetry">100% lokāla GPS telemetrija</string>
     <string name="card_footer_privacy_protected">Privātuma zonas aizsargātas</string>
+    <string name="card_footer_privacy_shield">Privātuma vairogs aktīvs</string>
 
     <!-- v2.0 Boost: Notifications & Audio Cues -->
     <string name="notif_off_route_title">Novirze no maršruta</string>

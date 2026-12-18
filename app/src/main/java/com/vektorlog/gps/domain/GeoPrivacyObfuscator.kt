@@ -167,14 +167,134 @@ object GeoPrivacyObfuscator {
     }
 
     /**
+     * Applies full [PrivacyExportOptions] (Privacy Zones, Endpoint Crop Shield,
+     * Planar Laplace Differential Privacy, and Timestamp Routine Scrubbing) while
+     * preserving polyline segment breaks across redacted Privacy Zones so map and
+     * route-card renderers never draw straight bridges across private areas.
+     */
+    fun obfuscateSegmented(
+        points: List<TrackPointEntity>,
+        places: List<SavedPlaceEntity>,
+        options: PrivacyExportOptions,
+        randomDouble: () -> Double = { secureRng.nextDouble() }
+    ): List<List<TrackPointEntity>> {
+        if (points.isEmpty()) return emptyList()
+
+        // Step 1: Privacy Zone redaction preserving segment splits across private areas
+        val activeZones = if (options.redactPrivacyZones) {
+            places.filter { it.isPrivacyZone }
+        } else {
+            emptyList()
+        }
+        val zoneSegments: List<List<TrackPointEntity>> = if (activeZones.isEmpty()) {
+            listOf(points)
+        } else {
+            val segments = mutableListOf<List<TrackPointEntity>>()
+            var current = mutableListOf<TrackPointEntity>()
+            for (pt in points) {
+                if (PrivacyZoneRedactor.isInsideAnyPrivacyZone(pt.latitude, pt.longitude, activeZones)) {
+                    if (current.isNotEmpty()) {
+                        segments.add(current)
+                        current = mutableListOf()
+                    }
+                } else {
+                    current.add(pt)
+                }
+            }
+            if (current.isNotEmpty()) {
+                segments.add(current)
+            }
+            segments
+        }
+        if (zoneSegments.isEmpty()) return emptyList()
+
+        // Step 2: Endpoint Crop Shield across surviving route while retaining privacy-zone splits
+        val trimmedSegments: List<List<TrackPointEntity>> = if (options.endpointTrimMeters > 0.0) {
+            val flatPoints = ArrayList<TrackPointEntity>(points.size)
+            val flatSegIds = ArrayList<Int>(points.size)
+            zoneSegments.forEachIndexed { segIdx, seg ->
+                for (pt in seg) {
+                    flatPoints.add(pt)
+                    flatSegIds.add(segIdx)
+                }
+            }
+            val keepRange = survivingEndpointRange(flatPoints, options.endpointTrimMeters)
+                ?: return emptyList()
+            val rebuilt = mutableListOf<List<TrackPointEntity>>()
+            var curSegId = -1
+            var curList = mutableListOf<TrackPointEntity>()
+            for (i in keepRange) {
+                val segId = flatSegIds[i]
+                if (segId != curSegId) {
+                    if (curList.isNotEmpty()) {
+                        rebuilt.add(curList)
+                        curList = mutableListOf()
+                    }
+                    curSegId = segId
+                }
+                curList.add(flatPoints[i])
+            }
+            if (curList.isNotEmpty()) {
+                rebuilt.add(curList)
+            }
+            rebuilt
+        } else {
+            zoneSegments
+        }
+        if (trimmedSegments.isEmpty()) return emptyList()
+
+        // Step 3: Planar Laplace Differential Privacy per segment (no carryover across redacted gaps)
+        val perturbedSegments: List<List<TrackPointEntity>> = if (options.geoIndistinguishabilityRadiusMeters > 0.0) {
+            val dpOnlyOpts = PrivacyExportOptions(
+                redactPrivacyZones = false,
+                endpointTrimMeters = 0.0,
+                geoIndistinguishabilityRadiusMeters = options.geoIndistinguishabilityRadiusMeters,
+                stripTimestamps = false
+            )
+            trimmedSegments.map { seg ->
+                obfuscate(seg, emptyList(), emptyList(), dpOnlyOpts, randomDouble).points
+            }
+        } else {
+            trimmedSegments
+        }
+
+        // Step 4: Timestamp Routine Anonymizer (single track-wide base across surviving segments)
+        return if (options.stripTimestamps) {
+            val baseTs = perturbedSegments.minOfOrNull { seg ->
+                seg.minOfOrNull { it.timestampMs } ?: Long.MAX_VALUE
+            }?.takeIf { it != Long.MAX_VALUE } ?: ANONYMIZED_EPOCH_MS
+            perturbedSegments.map { seg ->
+                seg.map { pt ->
+                    val delta = (pt.timestampMs - baseTs).coerceAtLeast(0L)
+                    pt.copy(timestampMs = ANONYMIZED_EPOCH_MS + delta)
+                }
+            }
+        } else {
+            perturbedSegments
+        }
+    }
+
+    /**
      * Removes points within [trimMeters] cumulative distance from the start AND from the end.
      */
     fun trimEndpointsByDistance(
         points: List<TrackPointEntity>,
         trimMeters: Double
     ): List<TrackPointEntity> {
-        if (points.isEmpty() || trimMeters <= 0.0) return points
-        if (points.size == 1) return emptyList()
+        val range = survivingEndpointRange(points, trimMeters) ?: return emptyList()
+        return points.subList(range.first, range.last + 1).toList()
+    }
+
+    internal fun survivingEndpointRange(
+        points: List<TrackPointEntity>,
+        trimMeters: Double
+    ): IntRange? {
+        if (points.isEmpty()) return null
+        if (!trimMeters.isFinite()) {
+            return if (trimMeters == Double.POSITIVE_INFINITY) null else 0..points.lastIndex
+        }
+        if (trimMeters <= 0.0) return 0..points.lastIndex
+        if (points.size == 1) return null
         val cumDist = DoubleArray(points.size)
         for (i in 1 until points.size) {
             cumDist[i] = cumDist[i - 1] + GeoMath.distanceMeters(
@@ -185,17 +305,19 @@ object GeoPrivacyObfuscator {
             )
         }
         val total = cumDist.last()
-        if (total <= trimMeters * 2.0) return emptyList()
+        if (total <= trimMeters * 2.0) return null
 
-        val result = ArrayList<TrackPointEntity>(points.size)
+        var firstKept = -1
+        var lastKept = -1
         for (i in points.indices) {
             val fromStart = cumDist[i]
             val fromEnd = total - cumDist[i]
             if (fromStart >= trimMeters && fromEnd >= trimMeters) {
-                result.add(points[i])
+                if (firstKept == -1) firstKept = i
+                lastKept = i
             }
         }
-        return result
+        return if (firstKept in 0..lastKept) firstKept..lastKept else null
     }
 
     /**

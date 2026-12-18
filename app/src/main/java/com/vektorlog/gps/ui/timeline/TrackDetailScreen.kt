@@ -374,15 +374,27 @@ fun TrackDetailScreen(
     fun shareOledCard() {
         val t = track ?: return
         scope.launch {
-            val zones = withContext(Dispatchers.IO) { repo.getPrivacyZones() }
+            val currentSettings = withContext(Dispatchers.IO) {
+                container.settingsRepository.getCurrentSettings()
+            }
+            val privacyOpts = currentSettings.privacyExportOptions()
+            val trackPoints = withContext(Dispatchers.IO) {
+                repo.getPointsForTrack(t.id)
+            }
+            val zones = if (privacyOpts.redactPrivacyZones) {
+                withContext(Dispatchers.IO) { repo.getPrivacyZones() }
+            } else {
+                emptyList()
+            }
             val file = withContext(Dispatchers.IO) {
                 RouteCardRenderer.renderToFile(
                     context = context,
                     track = t,
-                    points = points,
+                    points = trackPoints,
                     privacyZones = zones,
-                    redactPrivacy = settings.privacyRedactionOnExport,
-                    unitSystem = settings.unitSystem
+                    redactPrivacy = privacyOpts.redactPrivacyZones,
+                    unitSystem = currentSettings.unitSystem,
+                    privacyOptions = privacyOpts
                 )
             }
             val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)

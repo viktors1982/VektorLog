@@ -16,7 +16,8 @@ import com.vektorlog.gps.data.local.TrackEntity
 import com.vektorlog.gps.data.local.TrackPointEntity
 import com.vektorlog.gps.data.model.UnitSystem
 import com.vektorlog.gps.domain.GeoMath
-import com.vektorlog.gps.domain.PrivacyZoneRedactor
+import com.vektorlog.gps.domain.GeoPrivacyObfuscator
+import com.vektorlog.gps.domain.PrivacyExportOptions
 import com.vektorlog.gps.ui.labelRes
 import java.io.File
 import java.io.FileOutputStream
@@ -28,38 +29,78 @@ import java.util.Locale
  */
 object RouteCardRenderer {
 
+    internal enum class CardPrivacyBadge {
+        NONE,
+        PRIVACY_ZONES_ONLY,
+        PRIVACY_SHIELD_ACTIVE
+    }
+
     /**
-     * Returns contiguous visible point segments after Privacy Zone redaction.
-     * Crucially: when [redactPrivacy] is true, points inside privacy zones are NEVER leaked
-     * (even if all points fall inside a privacy zone) and redacted gaps split the polyline
+     * Returns contiguous visible point segments after applying full [PrivacyExportOptions]
+     * (Privacy Zone redaction, Endpoint Crop Shield, Planar Laplace Differential Privacy,
+     * and Timestamp Routine Scrubbing).
+     * Crucially: when privacy zones or endpoint crop hide the route, redacted points are NEVER
+     * leaked (even if all points are removed) and privacy-zone gaps always split the polyline
      * instead of drawing a bridge straight across a private area.
      */
     internal fun selectVisibleSegments(
         points: List<TrackPointEntity>,
         privacyZones: List<SavedPlaceEntity>,
-        redactPrivacy: Boolean
+        redactPrivacy: Boolean,
+        privacyOptions: PrivacyExportOptions? = null,
+        randomDouble: (() -> Double)? = null
     ): List<List<TrackPointEntity>> {
         if (points.isEmpty()) return emptyList()
-        if (!redactPrivacy) return listOf(points)
-        val activeZones = privacyZones.filter { it.isPrivacyZone }
-        if (activeZones.isEmpty()) return listOf(points)
+        val effOpts = privacyOptions ?: PrivacyExportOptions(redactPrivacyZones = redactPrivacy)
+        return if (randomDouble != null) {
+            GeoPrivacyObfuscator.obfuscateSegmented(points, privacyZones, effOpts, randomDouble)
+        } else {
+            GeoPrivacyObfuscator.obfuscateSegmented(points, privacyZones, effOpts)
+        }
+    }
 
-        val segments = mutableListOf<List<TrackPointEntity>>()
-        var current = mutableListOf<TrackPointEntity>()
-        for (pt in points) {
-            if (PrivacyZoneRedactor.isInsideAnyPrivacyZone(pt.latitude, pt.longitude, activeZones)) {
-                if (current.isNotEmpty()) {
-                    segments.add(current)
-                    current = mutableListOf()
-                }
-            } else {
-                current.add(pt)
-            }
+    /**
+     * Formats the date/time subtitle line under the track name on the OLED story card.
+     * When [PrivacyExportOptions.stripTimestamps] is true, the real recording timestamp
+     * ([startedAtMs]) is NEVER returned — returns [scrubbedLabel] (or empty string if omitted).
+     */
+    internal fun resolveDateSubtitle(
+        startedAtMs: Long,
+        privacyOptions: PrivacyExportOptions,
+        scrubbedLabel: String? = null
+    ): String {
+        if (privacyOptions.stripTimestamps) {
+            return scrubbedLabel?.trim().orEmpty()
         }
-        if (current.isNotEmpty()) {
-            segments.add(current)
+        return FormatUtils.formatDateTime(startedAtMs)
+    }
+
+    internal fun resolvePrivacyBadge(
+        privacyZones: List<SavedPlaceEntity>,
+        privacyOptions: PrivacyExportOptions
+    ): CardPrivacyBadge {
+        val hasV3Obfuscation = privacyOptions.endpointTrimMeters > 0.0 ||
+            privacyOptions.geoIndistinguishabilityRadiusMeters > 0.0 ||
+            privacyOptions.stripTimestamps
+        if (hasV3Obfuscation) return CardPrivacyBadge.PRIVACY_SHIELD_ACTIVE
+        if (privacyOptions.redactPrivacyZones && privacyZones.any { it.isPrivacyZone }) {
+            return CardPrivacyBadge.PRIVACY_ZONES_ONLY
         }
-        return segments
+        return CardPrivacyBadge.NONE
+    }
+
+    internal fun isRouteHiddenByPrivacy(
+        originalPoints: List<TrackPointEntity>,
+        visibleSegments: List<List<TrackPointEntity>>,
+        privacyZones: List<SavedPlaceEntity>,
+        privacyOptions: PrivacyExportOptions
+    ): Boolean {
+        if (originalPoints.isEmpty()) return false
+        val visiblePointCount = visibleSegments.sumOf { it.size }
+        if (visiblePointCount >= 2 || visiblePointCount >= originalPoints.size) return false
+        val hasZoneRedaction = privacyOptions.redactPrivacyZones && privacyZones.any { it.isPrivacyZone }
+        val hasEndpointCrop = privacyOptions.endpointTrimMeters > 0.0
+        return hasZoneRedaction || hasEndpointCrop
     }
 
     fun renderToFile(
@@ -68,9 +109,11 @@ object RouteCardRenderer {
         points: List<TrackPointEntity>,
         privacyZones: List<SavedPlaceEntity>,
         redactPrivacy: Boolean,
-        unitSystem: UnitSystem
+        unitSystem: UnitSystem,
+        privacyOptions: PrivacyExportOptions? = null
     ): File {
-        val visibleSegments = selectVisibleSegments(points, privacyZones, redactPrivacy)
+        val effOpts = privacyOptions ?: PrivacyExportOptions(redactPrivacyZones = redactPrivacy)
+        val visibleSegments = selectVisibleSegments(points, privacyZones, effOpts.redactPrivacyZones, effOpts)
         val drawPoints = visibleSegments.flatten()
         val l10n = AppLocaleManager.wrapContext(context)
         val l10nLocale = l10n.resources.configuration.locales.let { if (!it.isEmpty) it[0] else Locale.getDefault() }
@@ -124,7 +167,14 @@ object RouteCardRenderer {
             color = Color.parseColor("#8FA3B3")
             textSize = 30f
         }
-        canvas.drawText(FormatUtils.formatDateTime(track.startedAtMs), 84f, 254f, datePaint)
+        val dateSubtitle = resolveDateSubtitle(
+            startedAtMs = track.startedAtMs,
+            privacyOptions = effOpts,
+            scrubbedLabel = l10n.getString(R.string.card_timestamp_anonymized)
+        )
+        if (dateSubtitle.isNotEmpty()) {
+            canvas.drawText(dateSubtitle, 84f, 254f, datePaint)
+        }
 
         // Route viewport box
         val mapRect = RectF(84f, 300f, width - 84f, 920f)
@@ -216,14 +266,19 @@ object RouteCardRenderer {
             val endDot = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.parseColor("#FF5252") }
             canvas.drawCircle(sx, sy, 14f, startDot)
             canvas.drawCircle(ex, ey, 14f, endDot)
-        } else if (redactPrivacy && privacyZones.any { it.isPrivacyZone } && points.isNotEmpty()) {
+        } else if (isRouteHiddenByPrivacy(points, visibleSegments, privacyZones, effOpts)) {
             val shieldPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                 color = Color.parseColor("#8FA3B3")
                 textSize = 32f
                 textAlign = Paint.Align.CENTER
             }
+            val noticeRes = if (effOpts.endpointTrimMeters > 0.0) {
+                R.string.card_privacy_hidden_notice
+            } else {
+                R.string.card_redacted_notice
+            }
             canvas.drawText(
-                l10n.getString(R.string.card_redacted_notice),
+                l10n.getString(noticeRes),
                 mapRect.centerX(),
                 mapRect.centerY(),
                 shieldPaint
@@ -265,10 +320,10 @@ object RouteCardRenderer {
             color = Color.parseColor("#546E7A")
             textSize = 24f
         }
-        val privacyNote = if (redactPrivacy && privacyZones.any { it.isPrivacyZone }) {
-            " • ${l10n.getString(R.string.card_footer_privacy_protected)}"
-        } else {
-            ""
+        val privacyNote = when (resolvePrivacyBadge(privacyZones, effOpts)) {
+            CardPrivacyBadge.PRIVACY_SHIELD_ACTIVE -> " • ${l10n.getString(R.string.card_footer_privacy_shield)}"
+            CardPrivacyBadge.PRIVACY_ZONES_ONLY -> " • ${l10n.getString(R.string.card_footer_privacy_protected)}"
+            CardPrivacyBadge.NONE -> ""
         }
         canvas.drawText("${l10n.getString(R.string.card_footer_telemetry)}$privacyNote", 84f, height - 76f, footerPaint)
 

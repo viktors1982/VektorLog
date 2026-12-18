@@ -373,6 +373,8 @@
 
     <!-- Shareable Route Card -->
     <string name="card_redacted_notice">Route Redacted (Inside Privacy Zone)</string>
+    <string name="card_privacy_hidden_notice">Route Hidden by Privacy Shield</string>
+    <string name="card_timestamp_anonymized">Timestamp Anonymized</string>
     <string name="card_stat_distance">DISTANCE</string>
     <string name="card_stat_duration">DURATION</string>
     <string name="card_stat_elev_gain">ELEV GAIN</string>
@@ -381,6 +383,7 @@
     <string name="card_stat_points">POINTS</string>
     <string name="card_footer_telemetry">100% Local-First GPS Telemetry</string>
     <string name="card_footer_privacy_protected">Privacy Zones Protected</string>
+    <string name="card_footer_privacy_shield">Privacy Shield Active</string>
 
     <!-- v2.0 Boost: Notifications & Audio Cues -->
     <string name="notif_off_route_title">Off-Route Deviation Alert</string>

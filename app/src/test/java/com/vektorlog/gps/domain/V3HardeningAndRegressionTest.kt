@@ -10,6 +10,8 @@ import com.vektorlog.gps.data.model.PlaceCategory
 import com.vektorlog.gps.data.model.SatelliteInfo
 import com.vektorlog.gps.data.model.TransportMode
 import com.vektorlog.gps.data.model.WaypointCategory
+import com.vektorlog.gps.util.FormatUtils
+import com.vektorlog.gps.util.RouteCardRenderer
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -21,6 +23,7 @@ import java.io.ByteArrayInputStream
 import kotlin.math.PI
 import kotlin.math.cos
 import kotlin.math.sin
+import kotlin.random.Random
 
 class V3HardeningAndRegressionTest {
 
@@ -439,5 +442,216 @@ class V3HardeningAndRegressionTest {
         assertTrue(cmp.isValid)
         assertTrue(cmp.avgSpeedDeltaMps.isFinite())
         assertTrue(cmp.stations.all { it.speedDeltaMps.isFinite() && it.cumulativeTimeDeltaSec.isFinite() })
+    }
+
+    @Test
+    fun routeCardRenderer_appliesEndpointCropGeoIndistinguishabilityAndPreservesPrivacyZoneSplits() {
+        val t0 = 1_730_000_000_000L // 2024-10-27 UTC
+        // 31 points going north at ~100 m steps (0 m .. 3000 m)
+        val stepDegLat = 100.0 / 111_132.92
+        val pts = (0..30).map { i ->
+            TrackPointEntity(
+                trackId = 7L,
+                timestampMs = t0 + i * 10_000L,
+                latitude = 56.95 + i * stepDegLat,
+                longitude = 24.10
+            )
+        }
+        // Privacy zone centered at index 15 (~1500 m) with 220 m radius -> redacts indices 13..17
+        val midZone = SavedPlaceEntity(
+            id = 2L,
+            name = "Work",
+            category = PlaceCategory.WORK,
+            latitude = pts[15].latitude,
+            longitude = pts[15].longitude,
+            radiusMeters = 220f,
+            isPrivacyZone = true,
+            createdAtMs = t0
+        )
+
+        // 1. Privacy zone + Endpoint Crop (350 m from both start and end) + Planar Laplace DP (60 m) + Strip Timestamps
+        val fullOpts = PrivacyExportOptions(
+            redactPrivacyZones = true,
+            endpointTrimMeters = 350.0,
+            geoIndistinguishabilityRadiusMeters = 60.0,
+            stripTimestamps = true
+        )
+        val rng = Random(42L)
+        val segments = RouteCardRenderer.selectVisibleSegments(
+            points = pts,
+            privacyZones = listOf(midZone),
+            redactPrivacy = true,
+            privacyOptions = fullOpts,
+            randomDouble = { rng.nextDouble() }
+        )
+
+        // Privacy zone gap in the middle MUST stay split into 2 segments (no bridge drawn across Work)
+        assertEquals("Route passing through middle privacy zone must stay split into 2 segments", 2, segments.size)
+        // Start cropped (~4 pts removed: indices 0..3) and indices 13..17 redacted -> seg 0 has indices 4..12 (9 pts)
+        // End cropped (~4 pts removed: indices 27..30) -> seg 1 has indices 18..26 (9 pts)
+        assertEquals(9, segments[0].size)
+        assertEquals(9, segments[1].size)
+
+        // Planar Laplace perturbation MUST genuinely displace coordinates away from raw GPS points
+        val rawSeg0 = pts.subList(4, 13)
+        val rawSeg1 = pts.subList(18, 27)
+        val seg0Shifts = segments[0].zip(rawSeg0) { obf, raw ->
+            GeoMath.distanceMeters(obf.latitude, obf.longitude, raw.latitude, raw.longitude)
+        }
+        val seg1Shifts = segments[1].zip(rawSeg1) { obf, raw ->
+            GeoMath.distanceMeters(obf.latitude, obf.longitude, raw.latitude, raw.longitude)
+        }
+        assertTrue("Expected positive DP coordinate perturbation on segment 0", seg0Shifts.all { it > 0.1 && it.isFinite() })
+        assertTrue("Expected positive DP coordinate perturbation on segment 1", seg1Shifts.all { it > 0.1 && it.isFinite() })
+        assertTrue("Expected DP mean shift within realistic bounds", (seg0Shifts + seg1Shifts).average() in 5.0..400.0)
+
+        // Timestamps on visible segments MUST be rebased to neutral epoch 2000-01-01 preserving inter-segment delta
+        assertEquals(GeoPrivacyObfuscator.ANONYMIZED_EPOCH_MS, segments[0].first().timestampMs)
+        val expectedSeg1OffsetMs = pts[18].timestampMs - pts[4].timestampMs
+        assertEquals(GeoPrivacyObfuscator.ANONYMIZED_EPOCH_MS + expectedSeg1OffsetMs, segments[1].first().timestampMs)
+
+        // 2. When entire first segment falls inside start endpoint crop, only trimmed second segment survives
+        val heavyStartTrimOpts = PrivacyExportOptions(
+            redactPrivacyZones = true,
+            endpointTrimMeters = 1_400.0,
+            geoIndistinguishabilityRadiusMeters = 0.0,
+            stripTimestamps = false
+        )
+        // Total is 3000m > 2*1400m=2800m: only points in [1400m..1600m] survive, all of which are inside midZone -> empty!
+        val croppedIntoZone = RouteCardRenderer.selectVisibleSegments(
+            points = pts,
+            privacyZones = listOf(midZone),
+            redactPrivacy = true,
+            privacyOptions = heavyStartTrimOpts
+        )
+        assertTrue("Track whose uncropped core falls inside privacy zone must yield empty segments", croppedIntoZone.isEmpty())
+
+        // Zone near start (around 300m, radius 120m -> redacts 200m..400m) + endpointTrim 450m drops seg0 completely
+        val earlyZone = midZone.copy(id = 3L, latitude = pts[3].latitude, longitude = pts[3].longitude, radiusMeters = 120f)
+        val dropFirstSeg = RouteCardRenderer.selectVisibleSegments(
+            points = pts,
+            privacyZones = listOf(earlyZone),
+            redactPrivacy = true,
+            privacyOptions = PrivacyExportOptions(redactPrivacyZones = true, endpointTrimMeters = 450.0)
+        )
+        assertEquals("Entire first segment inside crop radius should be dropped leaving 1 segment", 1, dropFirstSeg.size)
+        assertTrue(dropFirstSeg.first().first().timestampMs >= pts[5].timestampMs)
+        assertTrue(dropFirstSeg.first().last().timestampMs <= pts[25].timestampMs)
+
+        // 3. Single-segment equivalence with GeoPrivacyObfuscator.obfuscate
+        val singleSegOpts = PrivacyExportOptions(
+            redactPrivacyZones = false,
+            endpointTrimMeters = 300.0,
+            geoIndistinguishabilityRadiusMeters = 50.0,
+            stripTimestamps = true
+        )
+        val rngA = Random(99L)
+        val rngB = Random(99L)
+        val cardSegs = RouteCardRenderer.selectVisibleSegments(
+            points = pts,
+            privacyZones = emptyList(),
+            redactPrivacy = false,
+            privacyOptions = singleSegOpts,
+            randomDouble = { rngA.nextDouble() }
+        )
+        val directObf = GeoPrivacyObfuscator.obfuscate(pts, emptyList(), emptyList(), singleSegOpts) { rngB.nextDouble() }
+        assertEquals(1, cardSegs.size)
+        assertEquals(directObf.points, cardSegs.first())
+    }
+
+    @Test
+    fun routeCardRenderer_endpointCropShortTracksEdgeCasesAndTimestampScrubbing() {
+        val t0 = 1_730_000_000_000L // 2024-10-27 UTC
+        val shortPts = (0..4).map { i ->
+            TrackPointEntity(
+                trackId = 8L,
+                timestampMs = t0 + i * 5_000L,
+                latitude = 56.95 + i * 0.0005, // ~222 m total
+                longitude = 24.10
+            )
+        }
+        val cropAllOpts = PrivacyExportOptions(
+            redactPrivacyZones = false,
+            endpointTrimMeters = 300.0,
+            geoIndistinguishabilityRadiusMeters = 0.0,
+            stripTimestamps = true
+        )
+
+        // Short track & single-point track with endpoint crop MUST return empty (never leak raw origin)
+        val croppedShort = RouteCardRenderer.selectVisibleSegments(shortPts, emptyList(), redactPrivacy = false, privacyOptions = cropAllOpts)
+        assertTrue("Short track inside endpoint crop MUST return empty segments", croppedShort.isEmpty())
+        assertTrue(
+            "Hidden-route notice MUST trigger when endpoint crop removes entire route even without privacy zones",
+            RouteCardRenderer.isRouteHiddenByPrivacy(shortPts, croppedShort, emptyList(), cropAllOpts)
+        )
+
+        val croppedSingle = RouteCardRenderer.selectVisibleSegments(listOf(shortPts.first()), emptyList(), redactPrivacy = false, privacyOptions = cropAllOpts)
+        assertTrue("Single-point track with endpointTrimMeters > 0 MUST return empty", croppedSingle.isEmpty())
+
+        // Non-finite adversarial values: +Infinity fails closed (empty), NaN/negative treated as disabled
+        val infTrim = RouteCardRenderer.selectVisibleSegments(
+            shortPts, emptyList(), redactPrivacy = false,
+            privacyOptions = PrivacyExportOptions(redactPrivacyZones = false, endpointTrimMeters = Double.POSITIVE_INFINITY)
+        )
+        assertTrue("Infinite endpointTrimMeters must fail closed", infTrim.isEmpty())
+
+        val nanTrim = RouteCardRenderer.selectVisibleSegments(
+            shortPts, emptyList(), redactPrivacy = false,
+            privacyOptions = PrivacyExportOptions(redactPrivacyZones = false, endpointTrimMeters = Double.NaN)
+        )
+        assertEquals(1, nanTrim.size)
+        assertEquals(shortPts.size, nanTrim.first().size)
+
+        // Timestamp scrubbing on OLED card subtitle NEVER leaks real recording date/time
+        val unstripped = RouteCardRenderer.resolveDateSubtitle(
+            startedAtMs = t0,
+            privacyOptions = PrivacyExportOptions(stripTimestamps = false),
+            scrubbedLabel = "Timestamp Anonymized"
+        )
+        assertEquals(FormatUtils.formatDateTime(t0), unstripped)
+        assertTrue("Unstripped subtitle should include recording year 2024, got $unstripped", unstripped.contains("2024"))
+
+        val scrubbedWithLabel = RouteCardRenderer.resolveDateSubtitle(
+            startedAtMs = t0,
+            privacyOptions = PrivacyExportOptions(stripTimestamps = true),
+            scrubbedLabel = "Timestamp Anonymized"
+        )
+        assertEquals("Timestamp Anonymized", scrubbedWithLabel)
+        assertFalse("Scrubbed subtitle MUST NOT leak recording year", scrubbedWithLabel.contains("2024"))
+
+        val scrubbedOmitted = RouteCardRenderer.resolveDateSubtitle(
+            startedAtMs = t0,
+            privacyOptions = PrivacyExportOptions(stripTimestamps = true),
+            scrubbedLabel = null
+        )
+        assertEquals("", scrubbedOmitted)
+
+        // Footer badge & false-redaction-notice checks
+        val farHomeZone = SavedPlaceEntity(
+            id = 10L, name = "Home", category = PlaceCategory.HOME,
+            latitude = 40.0, longitude = 10.0, radiusMeters = 200f,
+            isPrivacyZone = true, createdAtMs = t0
+        )
+        assertEquals(
+            RouteCardRenderer.CardPrivacyBadge.NONE,
+            RouteCardRenderer.resolvePrivacyBadge(emptyList(), PrivacyExportOptions(redactPrivacyZones = true))
+        )
+        assertEquals(
+            RouteCardRenderer.CardPrivacyBadge.PRIVACY_ZONES_ONLY,
+            RouteCardRenderer.resolvePrivacyBadge(listOf(farHomeZone), PrivacyExportOptions(redactPrivacyZones = true))
+        )
+        assertEquals(
+            RouteCardRenderer.CardPrivacyBadge.PRIVACY_SHIELD_ACTIVE,
+            RouteCardRenderer.resolvePrivacyBadge(emptyList(), PrivacyExportOptions(redactPrivacyZones = false, stripTimestamps = true))
+        )
+        assertFalse(
+            "Single unredacted point outside privacy zone must not falsely show redacted notice",
+            RouteCardRenderer.isRouteHiddenByPrivacy(
+                originalPoints = listOf(shortPts.first()),
+                visibleSegments = listOf(listOf(shortPts.first())),
+                privacyZones = listOf(farHomeZone),
+                privacyOptions = PrivacyExportOptions(redactPrivacyZones = true)
+            )
+        )
     }
 }
