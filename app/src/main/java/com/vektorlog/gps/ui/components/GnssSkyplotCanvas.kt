@@ -19,6 +19,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -92,7 +93,13 @@ fun GnssSkyplotView(
                 verticalArrangement = Arrangement.spacedBy(5.dp)
             ) {
                 Text(
-                    text = stringResource(R.string.gnss_grade_sats, snapshot.qualityGrade, snapshot.usedInFix, snapshot.totalVisible),
+                    text = pluralStringResource(
+                        R.plurals.gnss_grade_sats,
+                        snapshot.totalVisible,
+                        snapshot.qualityGrade,
+                        snapshot.usedInFix,
+                        snapshot.totalVisible
+                    ),
                     style = MaterialTheme.typography.titleSmall,
                     fontWeight = FontWeight.Bold,
                     color = VektorColors.Cyan
@@ -103,7 +110,11 @@ fun GnssSkyplotView(
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
                 Text(
-                    text = stringResource(R.string.gnss_dual_band_l5, snapshot.l5DualBandCount),
+                    text = pluralStringResource(
+                        R.plurals.gnss_dual_band_l5,
+                        snapshot.l5DualBandCount,
+                        snapshot.l5DualBandCount
+                    ),
                     style = MaterialTheme.typography.bodySmall,
                     color = if (snapshot.l5DualBandCount > 0) VektorColors.Emerald else MaterialTheme.colorScheme.onSurfaceVariant
                 )

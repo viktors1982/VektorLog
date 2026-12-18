@@ -37,6 +37,7 @@ import com.vektorlog.gps.data.model.UnitSystem
 import com.vektorlog.gps.service.LocationTrackerService
 import com.vektorlog.gps.util.AppLocaleManager
 import com.vektorlog.gps.util.FormatUtils
+import java.util.Locale
 
 class ToggleTrackingWidgetAction : ActionCallback {
     override suspend fun onAction(context: Context, glanceId: GlanceId, parameters: ActionParameters) {
@@ -68,6 +69,7 @@ class VektorLogGlanceWidget : GlanceAppWidget() {
         val sats = repo?.gnssSnapshot?.value?.usedInFix ?: 0
 
         val l10n = AppLocaleManager.wrapContext(context)
+        val l10nLocale = l10n.resources.configuration.locales.let { if (!it.isEmpty) it[0] else Locale.getDefault() }
         val stateText = when (state) {
             TrackingState.RECORDING -> l10n.getString(R.string.status_recording)
             TrackingState.PAUSED -> l10n.getString(R.string.status_paused)
@@ -75,11 +77,12 @@ class VektorLogGlanceWidget : GlanceAppWidget() {
             TrackingState.IDLE -> l10n.getString(R.string.status_ready)
         }
         val toggleLabel = when (state) {
-            TrackingState.RECORDING, TrackingState.AUTO_PAUSED -> l10n.getString(R.string.action_pause).uppercase()
-            TrackingState.PAUSED -> l10n.getString(R.string.action_resume).uppercase()
-            TrackingState.IDLE -> l10n.getString(R.string.action_start).uppercase()
+            TrackingState.RECORDING, TrackingState.AUTO_PAUSED -> l10n.getString(R.string.action_pause).uppercase(l10nLocale)
+            TrackingState.PAUSED -> l10n.getString(R.string.action_resume).uppercase(l10nLocale)
+            TrackingState.IDLE -> l10n.getString(R.string.action_start).uppercase(l10nLocale)
         }
-        val pinLabel = l10n.getString(R.string.action_pin).uppercase()
+        val pinLabel = l10n.getString(R.string.action_pin).uppercase(l10nLocale)
+        val satLabel = l10n.resources.getQuantityString(R.plurals.sat_short_fmt, sats, sats)
 
         provideContent {
             val bg = ColorProvider(Color(0xFF060B10))
@@ -124,7 +127,7 @@ class VektorLogGlanceWidget : GlanceAppWidget() {
                             style = TextStyle(color = white, fontSize = 20.sp, fontWeight = FontWeight.Bold)
                         )
                         Text(
-                            text = "${FormatUtils.formatSpeed(telemetry?.speedMps ?: 0f, unitSystem)} • ${sats}sat",
+                            text = "${FormatUtils.formatSpeed(telemetry?.speedMps ?: 0f, unitSystem)} • $satLabel",
                             style = TextStyle(color = muted, fontSize = 11.sp)
                         )
                     }

@@ -51,6 +51,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.IntSize
@@ -330,8 +331,9 @@ fun MapScreen(
                 if (currentFog != null) {
                     val rankLabel = stringResource(fogRankLabelRes(currentFog.rankTitleKey))
                     Text(
-                        text = stringResource(
-                            R.string.map_fog_cleared_fmt,
+                        text = pluralStringResource(
+                            R.plurals.map_fog_cleared_fmt,
+                            currentFog.uniqueCellCount,
                             currentFog.uniqueCellCount,
                             FormatUtils.formatAreaKm2(currentFog.exploredAreaKm2),
                             currentFog.explorerLevel,
@@ -368,7 +370,11 @@ fun MapScreen(
             }
             SmallFloatingActionButton(
                 onClick = {
-                    val pts = allPointCoords.map { GeoPoint(it.latitude, it.longitude) }
+                    val pts = if (allPointCoords.isNotEmpty()) {
+                        allPointCoords.map { GeoPoint(it.latitude, it.longitude) }
+                    } else {
+                        activePoints.map { GeoPoint(it.latitude, it.longitude) }
+                    }
                     val bounds = GeoMath.computeBounds(pts)
                     if (bounds != null) {
                         val fitted = GeoMath.fitBoundsViewport(

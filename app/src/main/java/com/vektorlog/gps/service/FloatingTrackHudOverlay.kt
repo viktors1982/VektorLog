@@ -100,7 +100,9 @@ class FloatingTrackHudOverlay(private val context: Context) {
         val speed = FormatUtils.formatSpeed(telemetry.speedMps, unitSystem)
         val dist = FormatUtils.formatDistance(telemetry.distanceMeters, unitSystem)
         val alt = FormatUtils.formatAltitude(telemetry.altitudeM, unitSystem)
-        val text = "$speed • $dist • $alt • ${satsUsed}sat"
+        val satLabel = AppLocaleManager.wrapContext(context).resources
+            .getQuantityString(R.plurals.sat_short_fmt, satsUsed, satsUsed)
+        val text = "$speed • $dist • $alt • $satLabel"
         v.post { v.text = text }
     }
 

@@ -29,6 +29,10 @@
     <string name="status_paused">Paused</string>
     <string name="status_auto_paused">Auto-Paused</string>
     <string name="status_ready">Ready</string>
+    <plurals name="sat_short_fmt">
+        <item quantity="one">%1$d sat</item>
+        <item quantity="other">%1$d sats</item>
+    </plurals>
     <string name="hud_waiting_gps">VektorLog • GPS…</string>
     <string name="geofence_entered">Arrived</string>
     <string name="geofence_exited">Departed</string>
@@ -156,9 +160,15 @@
     <string name="snackbar_waypoint_saved_map_center">Saved pin at map center (no GPS fix): %1$s</string>
 
     <!-- GNSS Skyplot -->
-    <string name="gnss_grade_sats">Grade %1$s • %2$d/%3$d sats</string>
+    <plurals name="gnss_grade_sats">
+        <item quantity="one">Grade %1$s • %2$d/%3$d sat</item>
+        <item quantity="other">Grade %1$s • %2$d/%3$d sats</item>
+    </plurals>
     <string name="gnss_avg_cn0">Avg C/N0: %1$.1f dB-Hz</string>
-    <string name="gnss_dual_band_l5">Dual-Band L5/E5a: %1$d locked</string>
+    <plurals name="gnss_dual_band_l5">
+        <item quantity="one">Dual-Band L5/E5a: %1$d locked</item>
+        <item quantity="other">Dual-Band L5/E5a: %1$d locked</item>
+    </plurals>
     <string name="gnss_ttff">TTFF: %1$.1fs</string>
 
     <!-- Map Screen -->
@@ -170,7 +180,10 @@
     <string name="map_style_osm">OSM</string>
     <string name="map_style_topo">Topo</string>
     <string name="map_playback_title">▶ Replay</string>
-    <string name="map_fog_cleared_fmt">Fog Cleared: %1$d cells • %2$s • Lv.%3$d %4$s</string>
+    <plurals name="map_fog_cleared_fmt">
+        <item quantity="one">Fog Cleared: %1$d cell • %2$s • Lv.%3$d %4$s</item>
+        <item quantity="other">Fog Cleared: %1$d cells • %2$s • Lv.%3$d %4$s</item>
+    </plurals>
     <string name="map_cd_center">Center on my location</string>
     <string name="map_cd_fit_bounds">Fit all tracks</string>
     <string name="map_save_place_here">Save Place Here</string>
@@ -212,10 +225,23 @@
     <string name="track_toolkit_trim">Trim Start / End</string>
     <string name="track_toolkit_split">Split Track</string>
     <string name="track_detail_splits">Distance Splits</string>
-    <string name="track_snackbar_simplified">Simplified track: removed %1$d redundant points</string>
-    <string name="track_snackbar_outliers">Outlier cleanup: removed %1$d glitch spikes</string>
+    <plurals name="track_snackbar_simplified">
+        <item quantity="one">Simplified track: removed %1$d redundant point</item>
+        <item quantity="other">Simplified track: removed %1$d redundant points</item>
+    </plurals>
+    <plurals name="track_snackbar_outliers">
+        <item quantity="one">Outlier cleanup: removed %1$d glitch spike</item>
+        <item quantity="other">Outlier cleanup: removed %1$d glitch spikes</item>
+    </plurals>
     <string name="track_snackbar_split">Split at %1$d%% (Part 2 created)</string>
-    <string name="track_snackbar_trimmed">Trimmed %1$d start/end points</string>
+    <plurals name="track_snackbar_trimmed">
+        <item quantity="one">Trimmed %1$d start/end point</item>
+        <item quantity="other">Trimmed %1$d start/end points</item>
+    </plurals>
+    <string name="track_default_name_fmt">Track %1$s</string>
+    <string name="track_part_name_fmt">%1$s (Part %2$d)</string>
+    <string name="track_merged_name_fmt">Merged Track (%1$d)</string>
+    <string name="imported_track_default_name">Imported Track</string>
     <string name="track_edit_dialog_title">Edit Track</string>
     <string name="track_edit_name_label">Track Name</string>
     <string name="track_edit_notes_label">Notes</string>
@@ -234,7 +260,10 @@
     <string name="insights_best_streak">Best Streak</string>
     <string name="days_short_fmt">%1$dd</string>
     <string name="insights_fog_rank">World Explorer (Fog of War)</string>
-    <string name="insights_fog_summary_fmt">%1$d world cells cleared • %2$s explored</string>
+    <plurals name="insights_fog_summary_fmt">
+        <item quantity="one">%1$d world cell cleared • %2$s explored</item>
+        <item quantity="other">%1$d world cells cleared • %2$s explored</item>
+    </plurals>
     <string name="insights_last_7_days">Last 7 Days</string>
     <string name="insights_mode_breakdown">Transport Modes</string>
     <string name="insights_records">Personal Records</string>
@@ -244,7 +273,10 @@
     <string name="insights_record_biggest_climb">Biggest Single Climb</string>
     <string name="insights_places_title">Saved Places &amp; Privacy Zones</string>
     <string name="insights_places_empty">Add Home, Work, or Privacy Zones to automatically name Timeline stays and redact private coordinates on export.</string>
-    <string name="insights_place_meta_fmt">%1$dm • %2$s • %3$d visits</string>
+    <plurals name="insights_place_meta_fmt">
+        <item quantity="one">%1$dm • %2$s • %3$d visit</item>
+        <item quantity="other">%1$dm • %2$s • %3$d visits</item>
+    </plurals>
     <string name="insights_add_place">Add Place</string>
     <string name="insights_geofence_log">Recent Geofence Events</string>
     <string name="place_privacy_zone">Privacy Zone (redact on export)</string>
@@ -303,9 +335,17 @@
     <string name="settings_retention_title">History Auto-Retention</string>
     <string name="settings_retention_forever">Forever</string>
     <string name="settings_import_file">Import GPX / KML / GeoJSON / Google Timeline</string>
+    <string name="settings_importing">Importing…</string>
     <string name="settings_import_failed">Failed to read selected file</string>
     <string name="settings_import_empty_fmt">Import (%1$s): %2$s</string>
-    <string name="settings_import_success_fmt">Imported %1$d tracks (%2$d pts), %3$d pins, %4$d places (%5$s)</string>
+    <plurals name="settings_import_success_fmt">
+        <item quantity="one">Imported %1$d track (%2$d pts), %3$d pins, %4$d places (%5$s)</item>
+        <item quantity="other">Imported %1$d tracks (%2$d pts), %3$d pins, %4$d places (%5$s)</item>
+    </plurals>
+    <plurals name="settings_import_partial_fmt">
+        <item quantity="one">Imported %1$d track (%2$d pts) with warnings: %3$s</item>
+        <item quantity="other">Imported %1$d tracks (%2$d pts) with warnings: %3$s</item>
+    </plurals>
     <string name="settings_export_backup">Export Full JSON Backup</string>
     <string name="settings_section_diagnostics">Background Survival Diagnostics</string>
     <string name="diag_precise_gps">Precise GPS Location</string>
@@ -332,4 +372,15 @@
     <string name="onboarding_default_profile">Default Profile</string>
     <string name="onboarding_next">Continue</string>
     <string name="onboarding_finish">Launch VektorLog</string>
+
+    <!-- Shareable Route Card -->
+    <string name="card_redacted_notice">Route Redacted (Inside Privacy Zone)</string>
+    <string name="card_stat_distance">DISTANCE</string>
+    <string name="card_stat_duration">DURATION</string>
+    <string name="card_stat_elev_gain">ELEV GAIN</string>
+    <string name="card_stat_avg_speed">AVG SPEED</string>
+    <string name="card_stat_max_speed">MAX SPEED</string>
+    <string name="card_stat_points">POINTS</string>
+    <string name="card_footer_telemetry">100% Local-First GPS Telemetry</string>
+    <string name="card_footer_privacy_protected">Privacy Zones Protected</string>
 </resources>

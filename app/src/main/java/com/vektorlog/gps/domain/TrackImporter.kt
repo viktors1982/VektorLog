@@ -11,12 +11,15 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.io.BufferedInputStream
 import java.io.ByteArrayOutputStream
+import java.io.IOException
 import java.io.InputStream
 import java.io.InputStreamReader
 import java.io.Reader
+import java.io.StringReader
 import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneOffset
+import kotlinx.coroutines.CancellationException
 
 data class ImportedTrackBundle(
     val track: TrackEntity,
@@ -54,9 +57,89 @@ data class StreamImportSummary(
  */
 object TrackImporter {
 
-    private const val PEEK_LIMIT_BYTES = 16 * 1024
+    private const val PEEK_LIMIT_BYTES = 64 * 1024
     private const val MAX_IN_MEMORY_FALLBACK_BYTES = 24 * 1024 * 1024
+    private const val MAX_BUFFERED_WAYPOINTS = 2_000
     const val DEFAULT_STREAM_BATCH_POINTS = 20_000
+
+    internal enum class JsonStreamMode {
+        GOOGLE_TIMELINE_STREAM,
+        IN_MEMORY_JSON
+    }
+
+    private class TimelineStreamAccumulator(
+        private val maxBufferedPoints: Int
+    ) {
+        private val dayBuckets = LinkedHashMap<LocalDate, MutableList<TrackPointEntity>>()
+        private val pendingWaypoints = mutableListOf<WaypointEntity>()
+        private var bufferedCount = 0
+
+        var totalTracks: Int = 0
+            private set
+        var totalPoints: Int = 0
+            private set
+        var totalWaypoints: Int = 0
+            private set
+
+        fun addPoint(point: TrackPointEntity): List<ImportedTrackBundle> {
+            val day = Instant.ofEpochMilli(point.timestampMs).atZone(ZoneOffset.UTC).toLocalDate()
+            dayBuckets.getOrPut(day) { mutableListOf() }.add(point)
+            bufferedCount++
+            return if (bufferedCount >= maxBufferedPoints) {
+                drainDays(keepDay = day)
+            } else {
+                emptyList()
+            }
+        }
+
+        fun addWaypoint(waypoint: WaypointEntity): List<WaypointEntity> {
+            pendingWaypoints.add(waypoint)
+            return if (pendingWaypoints.size >= MAX_BUFFERED_WAYPOINTS) {
+                drainWaypoints()
+            } else {
+                emptyList()
+            }
+        }
+
+        fun drainAllDays(): List<ImportedTrackBundle> = drainDays(keepDay = null)
+
+        fun drainWaypoints(): List<WaypointEntity> {
+            if (pendingWaypoints.isEmpty()) return emptyList()
+            val batch = pendingWaypoints.toList()
+            pendingWaypoints.clear()
+            totalWaypoints += batch.size
+            return batch
+        }
+
+        private fun drainDays(keepDay: LocalDate?): List<ImportedTrackBundle> {
+            if (dayBuckets.isEmpty()) return emptyList()
+            val candidates = dayBuckets.keys.filter { it != keepDay }.sorted()
+            val targetDays = if (candidates.isEmpty()) dayBuckets.keys.sorted() else candidates
+            val bundles = ArrayList<ImportedTrackBundle>(targetDays.size)
+            for (day in targetDays) {
+                val pts = dayBuckets.remove(day) ?: continue
+                if (pts.isEmpty()) continue
+                pts.sortBy { it.timestampMs }
+                bufferedCount -= pts.size
+                totalPoints += pts.size
+                val base = TrackEntity(
+                    name = "Timeline $day",
+                    notes = "Imported from Google Maps Timeline",
+                    startedAtMs = pts.first().timestampMs,
+                    profileName = "GOOGLE_TIMELINE",
+                    importedSource = "GOOGLE_TIMELINE"
+                )
+                bundles.add(
+                    ImportedTrackBundle(
+                        track = TrackEditorEngine.recomputeTrackMetadata(base, pts),
+                        points = pts
+                    )
+                )
+            }
+            totalTracks += bundles.size
+            return bundles
+        }
+    }
 
     /**
      * Streaming, OOM-safe import from an [InputStream].
@@ -106,7 +189,7 @@ object TrackImporter {
         onWaypoints: suspend (List<WaypointEntity>, Map<Int, Int>, String) -> Unit,
         onPlaces: suspend (List<SavedPlaceEntity>) -> Unit
     ): StreamImportSummary {
-        val bis = BufferedInputStream(inputStream, 64 * 1024)
+        val bis = BufferedInputStream(inputStream, PEEK_LIMIT_BYTES + 1024)
         val header = peekUtf8Header(bis)
         if (header.isEmpty()) {
             return StreamImportSummary("EMPTY", 0, 0, 0, 0, listOf("Empty file"))
@@ -114,7 +197,7 @@ object TrackImporter {
 
         return when {
             header.startsWith("{") -> {
-                if (shouldUseInMemoryJsonFallback(header)) {
+                if (classifyJsonStreamMode(header) == JsonStreamMode.IN_MEMORY_JSON) {
                     val text = readBoundedUtf8(bis, MAX_IN_MEMORY_FALLBACK_BYTES)
                         ?: return StreamImportSummary(
                             "TOO_LARGE",
@@ -123,10 +206,10 @@ object TrackImporter {
                         )
                     emitImportResultSuspend(importJsonAuto(text, fallbackName), onTrackBatch, onWaypoints, onPlaces)
                 } else {
-                    importGoogleTimelineStreamSuspend(
+                    streamGoogleTimeline(
                         reader = InputStreamReader(bis, Charsets.UTF_8),
                         maxBufferedPoints = maxBufferedPoints.coerceAtLeast(1),
-                        onTrackBatch = onTrackBatch,
+                        onTrackBatch = { batch -> onTrackBatch(batch) },
                         onWaypoints = { wpts -> onWaypoints(wpts, emptyMap(), "GOOGLE_TIMELINE") }
                     )
                 }
@@ -155,7 +238,7 @@ object TrackImporter {
         onWaypoints: (List<WaypointEntity>, Map<Int, Int>) -> Unit = { _, _ -> },
         onPlaces: (List<SavedPlaceEntity>) -> Unit = {}
     ): StreamImportSummary {
-        val bis = BufferedInputStream(inputStream, 64 * 1024)
+        val bis = BufferedInputStream(inputStream, PEEK_LIMIT_BYTES + 1024)
         val header = peekUtf8Header(bis)
         if (header.isEmpty()) {
             return StreamImportSummary("EMPTY", 0, 0, 0, 0, listOf("Empty file"))
@@ -163,7 +246,7 @@ object TrackImporter {
 
         return when {
             header.startsWith("{") -> {
-                if (shouldUseInMemoryJsonFallback(header)) {
+                if (classifyJsonStreamMode(header) == JsonStreamMode.IN_MEMORY_JSON) {
                     val text = readBoundedUtf8(bis, MAX_IN_MEMORY_FALLBACK_BYTES)
                         ?: return StreamImportSummary(
                             "TOO_LARGE",
@@ -172,7 +255,7 @@ object TrackImporter {
                         )
                     emitImportResultSync(importJsonAuto(text, fallbackName), onTrackBatch, onWaypoints, onPlaces)
                 } else {
-                    importGoogleTimelineStreamSync(
+                    streamGoogleTimeline(
                         reader = InputStreamReader(bis, Charsets.UTF_8),
                         maxBufferedPoints = maxBufferedPoints.coerceAtLeast(1),
                         onTrackBatch = onTrackBatch,
@@ -207,16 +290,62 @@ object TrackImporter {
         return String(buf, 0, total, Charsets.UTF_8).removePrefix("\uFEFF").trimStart()
     }
 
-    private fun shouldUseInMemoryJsonFallback(header: String): Boolean {
-        val hasTimelineKey = header.contains("\"locations\"") ||
-            header.contains("\"semanticSegments\"") ||
-            header.contains("\"rawSignals\"")
-        if (hasTimelineKey) return false
-        return header.contains("\"vektorlog_backup\"") ||
-            header.contains("\"FeatureCollection\"") ||
-            header.contains("\"LineString\"") ||
-            header.contains("\"MultiLineString\"") ||
-            (header.contains("\"type\"") && (header.contains("\"Feature\"") || header.contains("\"Point\"")))
+    /**
+     * Classifies JSON format by inspecting TOP-LEVEL object keys only within the peek window.
+     * Avoids false positives from nested properties (e.g. GeoJSON property named "locations",
+     * or Google Timeline metadata preamble containing `"type": "Point"`) and supports
+     * arbitrary key ordering (e.g. `"tracks"` or `"features"` appearing before `"format"`/`"type"`).
+     */
+    internal fun classifyJsonStreamMode(header: String): JsonStreamMode {
+        val scanner = StreamingJsonScanner(StringReader(header))
+        var mode: JsonStreamMode? = null
+        try {
+            scanner.forEachObjectEntry { topKey ->
+                when (topKey) {
+                    "locations", "semanticSegments", "rawSignals" -> {
+                        mode = JsonStreamMode.GOOGLE_TIMELINE_STREAM
+                        return mode!!
+                    }
+                    "format" -> {
+                        val v = scanner.nextPrimitiveRaw()
+                        if (v == "vektorlog_backup") {
+                            mode = JsonStreamMode.IN_MEMORY_JSON
+                            return mode!!
+                        }
+                    }
+                    "type" -> {
+                        val v = scanner.nextPrimitiveRaw()
+                        if (v.equals("FeatureCollection", ignoreCase = true) ||
+                            v.equals("Feature", ignoreCase = true) ||
+                            v.equals("LineString", ignoreCase = true) ||
+                            v.equals("MultiLineString", ignoreCase = true) ||
+                            v.equals("Point", ignoreCase = true)
+                        ) {
+                            mode = JsonStreamMode.IN_MEMORY_JSON
+                            return mode!!
+                        }
+                    }
+                    "tracks", "features", "coordinates" -> {
+                        if (scanner.peekNonWhitespace() == '['.code) {
+                            mode = JsonStreamMode.IN_MEMORY_JSON
+                            return mode!!
+                        }
+                        scanner.skipValue()
+                    }
+                    "geometry" -> {
+                        if (scanner.peekNonWhitespace() == '{'.code) {
+                            mode = JsonStreamMode.IN_MEMORY_JSON
+                            return mode!!
+                        }
+                        scanner.skipValue()
+                    }
+                    else -> scanner.skipValue()
+                }
+            }
+        } catch (_: Exception) {
+            // Reached end of peek buffer inside a large top-level value (e.g. >64 KB metadata preamble)
+        }
+        return mode ?: JsonStreamMode.GOOGLE_TIMELINE_STREAM
     }
 
     private fun readBoundedUtf8(bis: BufferedInputStream, maxBytes: Int): String? {
@@ -271,207 +400,17 @@ object TrackImporter {
         )
     }
 
-    private suspend fun importGoogleTimelineStreamSuspend(
-        reader: Reader,
-        maxBufferedPoints: Int,
-        onTrackBatch: suspend (List<ImportedTrackBundle>) -> Unit,
-        onWaypoints: suspend (List<WaypointEntity>) -> Unit
-    ): StreamImportSummary {
-        val scanner = StreamingJsonScanner(reader)
-        val dayBuckets = LinkedHashMap<LocalDate, MutableList<TrackPointEntity>>()
-        val pendingWaypoints = mutableListOf<WaypointEntity>()
-        var bufferedCount = 0
-        var sawTimelineKey = false
-        var totalTracks = 0
-        var totalPoints = 0
-        var totalWaypoints = 0
-
-        suspend fun flushBuckets(keepDay: LocalDate?) {
-            if (dayBuckets.isNotEmpty()) {
-                val candidates = dayBuckets.keys.filter { it != keepDay }.sorted()
-                val targetDays = if (candidates.isEmpty()) dayBuckets.keys.sorted() else candidates
-                val bundles = ArrayList<ImportedTrackBundle>(targetDays.size)
-                for (day in targetDays) {
-                    val pts = dayBuckets.remove(day) ?: continue
-                    if (pts.isEmpty()) continue
-                    pts.sortBy { it.timestampMs }
-                    bufferedCount -= pts.size
-                    totalPoints += pts.size
-                    val base = TrackEntity(
-                        name = "Timeline $day",
-                        notes = "Imported from Google Maps Timeline",
-                        startedAtMs = pts.first().timestampMs,
-                        profileName = "GOOGLE_TIMELINE",
-                        importedSource = "GOOGLE_TIMELINE"
-                    )
-                    bundles.add(
-                        ImportedTrackBundle(
-                            track = TrackEditorEngine.recomputeTrackMetadata(base, pts),
-                            points = pts
-                        )
-                    )
-                }
-                if (bundles.isNotEmpty()) {
-                    totalTracks += bundles.size
-                    onTrackBatch(bundles)
-                }
-            }
-            if (pendingWaypoints.isNotEmpty()) {
-                val batch = pendingWaypoints.toList()
-                pendingWaypoints.clear()
-                totalWaypoints += batch.size
-                onWaypoints(batch)
-            }
-        }
-
-        suspend fun emitPoint(point: TrackPointEntity) {
-            val day = Instant.ofEpochMilli(point.timestampMs).atZone(ZoneOffset.UTC).toLocalDate()
-            dayBuckets.getOrPut(day) { mutableListOf() }.add(point)
-            bufferedCount++
-            if (bufferedCount >= maxBufferedPoints) {
-                flushBuckets(keepDay = day)
-            }
-        }
-
-        val parseError = runCatching {
-            scanner.forEachObjectEntry { topKey ->
-                when (topKey) {
-                    "locations" -> {
-                        sawTimelineKey = true
-                        if (scanner.peekNonWhitespace() != '['.code) {
-                            scanner.skipValue()
-                        } else {
-                            scanner.forEachArrayElement {
-                                val pt = readTakeoutLocationObject(scanner)
-                                if (pt != null) emitPoint(pt)
-                            }
-                        }
-                    }
-                    "semanticSegments" -> {
-                        sawTimelineKey = true
-                        if (scanner.peekNonWhitespace() != '['.code) {
-                            scanner.skipValue()
-                        } else {
-                            scanner.forEachArrayElement {
-                                val (segPts, segWpt) = readSemanticSegmentObject(scanner)
-                                for (pt in segPts) emitPoint(pt)
-                                if (segWpt != null) pendingWaypoints.add(segWpt)
-                            }
-                        }
-                    }
-                    "rawSignals" -> {
-                        sawTimelineKey = true
-                        if (scanner.peekNonWhitespace() != '['.code) {
-                            scanner.skipValue()
-                        } else {
-                            scanner.forEachArrayElement {
-                                val pt = readRawSignalObject(scanner)
-                                if (pt != null) emitPoint(pt)
-                            }
-                        }
-                    }
-                    else -> scanner.skipValue()
-                }
-            }
-        }.exceptionOrNull()
-
-        if (parseError != null) {
-            return StreamImportSummary(
-                sourceFormat = "JSON_ERROR",
-                tracksCount = totalTracks,
-                pointsCount = totalPoints,
-                waypointsCount = totalWaypoints,
-                placesCount = 0,
-                warnings = listOf("Invalid JSON: ${parseError.message}")
-            )
-        }
-
-        flushBuckets(keepDay = null)
-
-        if (!sawTimelineKey) {
-            return StreamImportSummary(
-                sourceFormat = "JSON_UNKNOWN",
-                tracksCount = 0,
-                pointsCount = 0,
-                waypointsCount = 0,
-                placesCount = 0,
-                warnings = listOf("Unsupported JSON schema")
-            )
-        }
-        val warnings = if (totalPoints == 0) listOf("No location points found") else emptyList()
-        return StreamImportSummary(
-            sourceFormat = "GOOGLE_TIMELINE",
-            tracksCount = totalTracks,
-            pointsCount = totalPoints,
-            waypointsCount = totalWaypoints,
-            placesCount = 0,
-            warnings = warnings
-        )
-    }
-
-    private fun importGoogleTimelineStreamSync(
+    private inline fun streamGoogleTimeline(
         reader: Reader,
         maxBufferedPoints: Int,
         onTrackBatch: (List<ImportedTrackBundle>) -> Unit,
         onWaypoints: (List<WaypointEntity>) -> Unit
     ): StreamImportSummary {
         val scanner = StreamingJsonScanner(reader)
-        val dayBuckets = LinkedHashMap<LocalDate, MutableList<TrackPointEntity>>()
-        val pendingWaypoints = mutableListOf<WaypointEntity>()
-        var bufferedCount = 0
+        val acc = TimelineStreamAccumulator(maxBufferedPoints)
         var sawTimelineKey = false
-        var totalTracks = 0
-        var totalPoints = 0
-        var totalWaypoints = 0
 
-        fun flushBuckets(keepDay: LocalDate?) {
-            if (dayBuckets.isNotEmpty()) {
-                val candidates = dayBuckets.keys.filter { it != keepDay }.sorted()
-                val targetDays = if (candidates.isEmpty()) dayBuckets.keys.sorted() else candidates
-                val bundles = ArrayList<ImportedTrackBundle>(targetDays.size)
-                for (day in targetDays) {
-                    val pts = dayBuckets.remove(day) ?: continue
-                    if (pts.isEmpty()) continue
-                    pts.sortBy { it.timestampMs }
-                    bufferedCount -= pts.size
-                    totalPoints += pts.size
-                    val base = TrackEntity(
-                        name = "Timeline $day",
-                        notes = "Imported from Google Maps Timeline",
-                        startedAtMs = pts.first().timestampMs,
-                        profileName = "GOOGLE_TIMELINE",
-                        importedSource = "GOOGLE_TIMELINE"
-                    )
-                    bundles.add(
-                        ImportedTrackBundle(
-                            track = TrackEditorEngine.recomputeTrackMetadata(base, pts),
-                            points = pts
-                        )
-                    )
-                }
-                if (bundles.isNotEmpty()) {
-                    totalTracks += bundles.size
-                    onTrackBatch(bundles)
-                }
-            }
-            if (pendingWaypoints.isNotEmpty()) {
-                val batch = pendingWaypoints.toList()
-                pendingWaypoints.clear()
-                totalWaypoints += batch.size
-                onWaypoints(batch)
-            }
-        }
-
-        fun emitPoint(point: TrackPointEntity) {
-            val day = Instant.ofEpochMilli(point.timestampMs).atZone(ZoneOffset.UTC).toLocalDate()
-            dayBuckets.getOrPut(day) { mutableListOf() }.add(point)
-            bufferedCount++
-            if (bufferedCount >= maxBufferedPoints) {
-                flushBuckets(keepDay = day)
-            }
-        }
-
-        val parseError = runCatching {
+        val parseError: Exception? = try {
             scanner.forEachObjectEntry { topKey ->
                 when (topKey) {
                     "locations" -> {
@@ -481,7 +420,10 @@ object TrackImporter {
                         } else {
                             scanner.forEachArrayElement {
                                 val pt = readTakeoutLocationObject(scanner)
-                                if (pt != null) emitPoint(pt)
+                                if (pt != null) {
+                                    val batch = acc.addPoint(pt)
+                                    if (batch.isNotEmpty()) onTrackBatch(batch)
+                                }
                             }
                         }
                     }
@@ -492,8 +434,14 @@ object TrackImporter {
                         } else {
                             scanner.forEachArrayElement {
                                 val (segPts, segWpt) = readSemanticSegmentObject(scanner)
-                                for (pt in segPts) emitPoint(pt)
-                                if (segWpt != null) pendingWaypoints.add(segWpt)
+                                for (pt in segPts) {
+                                    val batch = acc.addPoint(pt)
+                                    if (batch.isNotEmpty()) onTrackBatch(batch)
+                                }
+                                if (segWpt != null) {
+                                    val wptBatch = acc.addWaypoint(segWpt)
+                                    if (wptBatch.isNotEmpty()) onWaypoints(wptBatch)
+                                }
                             }
                         }
                     }
@@ -504,27 +452,40 @@ object TrackImporter {
                         } else {
                             scanner.forEachArrayElement {
                                 val pt = readRawSignalObject(scanner)
-                                if (pt != null) emitPoint(pt)
+                                if (pt != null) {
+                                    val batch = acc.addPoint(pt)
+                                    if (batch.isNotEmpty()) onTrackBatch(batch)
+                                }
                             }
                         }
                     }
                     else -> scanner.skipValue()
                 }
             }
-        }.exceptionOrNull()
+            null
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (e: IllegalArgumentException) {
+            e
+        } catch (e: IOException) {
+            e
+        }
 
         if (parseError != null) {
             return StreamImportSummary(
                 sourceFormat = "JSON_ERROR",
-                tracksCount = totalTracks,
-                pointsCount = totalPoints,
-                waypointsCount = totalWaypoints,
+                tracksCount = acc.totalTracks,
+                pointsCount = acc.totalPoints,
+                waypointsCount = acc.totalWaypoints,
                 placesCount = 0,
                 warnings = listOf("Invalid JSON: ${parseError.message}")
             )
         }
 
-        flushBuckets(keepDay = null)
+        val remainingDays = acc.drainAllDays()
+        if (remainingDays.isNotEmpty()) onTrackBatch(remainingDays)
+        val remainingWpts = acc.drainWaypoints()
+        if (remainingWpts.isNotEmpty()) onWaypoints(remainingWpts)
 
         if (!sawTimelineKey) {
             return StreamImportSummary(
@@ -536,12 +497,12 @@ object TrackImporter {
                 warnings = listOf("Unsupported JSON schema")
             )
         }
-        val warnings = if (totalPoints == 0) listOf("No location points found") else emptyList()
+        val warnings = if (acc.totalPoints == 0) listOf("No location points found") else emptyList()
         return StreamImportSummary(
             sourceFormat = "GOOGLE_TIMELINE",
-            tracksCount = totalTracks,
-            pointsCount = totalPoints,
-            waypointsCount = totalWaypoints,
+            tracksCount = acc.totalTracks,
+            pointsCount = acc.totalPoints,
+            waypointsCount = acc.totalWaypoints,
             placesCount = 0,
             warnings = warnings
         )
@@ -740,7 +701,11 @@ object TrackImporter {
     }
 
     private fun readLatLngObject(scanner: StreamingJsonScanner): Pair<Double, Double>? {
-        if (scanner.peekNonWhitespace() != '{'.code) {
+        val next = scanner.peekNonWhitespace()
+        if (next == '"'.code) {
+            return parseGooglePointString(scanner.nextPrimitiveRaw())
+        }
+        if (next != '{'.code) {
             scanner.skipValue()
             return null
         }
@@ -1073,7 +1038,9 @@ object TrackImporter {
         if (locations != null) {
             for (i in 0 until locations.length()) {
                 val loc = locations.optJSONObject(i) ?: continue
-                if (!loc.has("latitudeE7") || !loc.has("longitudeE7")) continue
+                if (!loc.has("latitudeE7") || !loc.has("longitudeE7") ||
+                    loc.isNull("latitudeE7") || loc.isNull("longitudeE7")
+                ) continue
                 val lat = loc.optLong("latitudeE7") / 1e7
                 val lon = loc.optLong("longitudeE7") / 1e7
                 if (!isValidLatLon(lat, lon)) continue

@@ -1,9 +1,7 @@
 package com.vektorlog.gps
 
-import android.Manifest
 import android.content.Context
 import android.content.Intent
-import android.content.pm.PackageManager
 import android.graphics.Color
 import android.os.Bundle
 import androidx.activity.ComponentActivity
@@ -13,7 +11,6 @@ import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
-import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.lifecycleScope
 import com.vektorlog.gps.data.model.AppThemeMode
@@ -102,10 +99,7 @@ class MainActivity : ComponentActivity() {
         val container = (application as VektorLogApp).container
         lifecycleScope.launch {
             val settings = container.settingsRepository.getCurrentSettings()
-            val hasLoc = ContextCompat.checkSelfPermission(
-                this@MainActivity,
-                Manifest.permission.ACCESS_FINE_LOCATION
-            ) == PackageManager.PERMISSION_GRANTED
+            val hasLoc = LocationTrackerService.hasLocationPermission(this@MainActivity)
             if (settings.autoResumeAfterBoot &&
                 settings.trackingWasInterrupted &&
                 hasLoc &&

@@ -1,5 +1,6 @@
 package com.vektorlog.gps.domain
 
+import androidx.core.location.LocationListenerCompat
 import com.vektorlog.gps.data.local.SavedPlaceEntity
 import com.vektorlog.gps.data.local.TrackEntity
 import com.vektorlog.gps.data.local.TrackPointEntity
@@ -9,8 +10,10 @@ import com.vektorlog.gps.data.model.PlaceCategory
 import com.vektorlog.gps.data.model.TrackingProfile
 import com.vektorlog.gps.data.model.TransportMode
 import com.vektorlog.gps.data.model.WaypointCategory
+import com.vektorlog.gps.data.repository.TrackingRepository
 import com.vektorlog.gps.service.LocationTrackerService
 import com.vektorlog.gps.util.RouteCardRenderer
+import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -608,5 +611,192 @@ class ReviewRegressionTest {
         val deepRes = TrackImporter.importStream(ByteArrayInputStream(deepNested.toByteArray()))
         assertEquals("GOOGLE_TIMELINE", deepRes.sourceFormat)
         assertEquals(1, deepRes.tracks.size)
+    }
+
+    @Test
+    fun streamingImporter_classifiesTopLevelJsonWithoutNestedKeyMisrouting() {
+        // 1. VektorLog backup with >20 KB tracks array BEFORE "format": "vektorlog_backup"
+        val longNotes = "a".repeat(22_000)
+        val reorderedBackup = """
+            {
+              "tracks": [
+                {
+                  "name": "Reordered Backup",
+                  "notes": "$longNotes",
+                  "points": [
+                    { "ts": 1700000000000, "lat": 56.95, "lon": 24.10 },
+                    { "ts": 1700000010000, "lat": 56.96, "lon": 24.11 }
+                  ]
+                }
+              ],
+              "format": "vektorlog_backup"
+            }
+        """.trimIndent()
+        val backupRes = TrackImporter.importStream(ByteArrayInputStream(reorderedBackup.toByteArray(Charsets.UTF_8)))
+        assertEquals("VEKTORLOG_JSON", backupRes.sourceFormat)
+        assertEquals(1, backupRes.tracks.size)
+        assertEquals(2, backupRes.tracks[0].points.size)
+
+        // 2. GeoJSON with nested "locations" property AND >20 KB features array BEFORE "type": "FeatureCollection"
+        val geoWithNestedLocations = """
+            {
+              "features": [
+                {
+                  "type": "Feature",
+                  "properties": { "name": "Geo Nested", "locations": "should_not_trigger_google_timeline", "pad": "$longNotes" },
+                  "geometry": { "type": "LineString", "coordinates": [[24.10, 56.95], [24.11, 56.96]] }
+                }
+              ],
+              "type": "FeatureCollection"
+            }
+        """.trimIndent()
+        val geoRes = TrackImporter.importStream(ByteArrayInputStream(geoWithNestedLocations.toByteArray(Charsets.UTF_8)))
+        assertEquals("GEOJSON", geoRes.sourceFormat)
+        assertEquals(1, geoRes.tracks.size)
+        assertEquals("Geo Nested", geoRes.tracks[0].track.name)
+
+        // 3. Google Timeline with >20 KB metadata preamble containing nested "type":"Point" BEFORE "locations"
+        val takeoutWithNestedType = """
+            {
+              "userLocationProfile": { "type": "Point", "note": "$longNotes" },
+              "locations": [
+                { "latitudeE7": 569496000, "longitudeE7": 241052000, "timestamp": "2026-08-10T10:00:00Z" }
+              ]
+            }
+        """.trimIndent()
+        assertEquals(
+            TrackImporter.JsonStreamMode.GOOGLE_TIMELINE_STREAM,
+            TrackImporter.classifyJsonStreamMode(takeoutWithNestedType.take(64 * 1024))
+        )
+        val takeoutRes = TrackImporter.importStream(ByteArrayInputStream(takeoutWithNestedType.toByteArray(Charsets.UTF_8)))
+        assertEquals("GOOGLE_TIMELINE", takeoutRes.sourceFormat)
+        assertEquals(1, takeoutRes.tracks.size)
+
+        // 4. Null latitudeE7/longitudeE7 in legacy Records.json must be skipped (not inserted as 0.0, 0.0)
+        val nullE7Json = """
+            {
+              "locations": [
+                { "latitudeE7": null, "longitudeE7": null, "timestamp": "2026-08-10T10:00:00Z" },
+                { "latitudeE7": 569496000, "longitudeE7": 241052000, "timestamp": "2026-08-10T10:01:00Z" }
+              ]
+            }
+        """.trimIndent()
+        val inMemNullRes = TrackImporter.importAuto(nullE7Json)
+        assertEquals(1, inMemNullRes.tracks.size)
+        assertEquals(1, inMemNullRes.tracks[0].points.size)
+        assertEquals(56.9496, inMemNullRes.tracks[0].points[0].latitude, 1e-4)
+
+        // 5. Direct string placeLocation in semanticSegments visit
+        val directPlaceLoc = """
+            {
+              "semanticSegments": [
+                {
+                  "startTime": "2026-08-10T11:00:00Z",
+                  "visit": {
+                    "topCandidate": {
+                      "semanticType": "WORK",
+                      "placeLocation": "geo:56.9510,24.1110"
+                    }
+                  }
+                }
+              ]
+            }
+        """.trimIndent()
+        val visitRes = TrackImporter.importStream(ByteArrayInputStream(directPlaceLoc.toByteArray(Charsets.UTF_8)))
+        assertEquals(1, visitRes.waypoints.size)
+        assertEquals("WORK", visitRes.waypoints[0].title)
+        assertEquals(56.9510, visitRes.waypoints[0].latitude, 1e-4)
+    }
+
+    @Test
+    fun repositoryPersistImportStream_mergesSameDayChunksAcrossBatchesAndDualSections() = runTest {
+        // Build a dual-section Android Timeline export where:
+        // - semanticSegments has 550 points on 2026-05-01 (+ 2 visits)
+        // - rawSignals has 350 MORE points on 2026-05-01 AND 250 points on 2026-05-02
+        // With maxBufferedPoints = 200, multiple batches flush for 2026-05-01!
+        val day1Base = Instant.parse("2026-05-01T08:00:00Z").toEpochMilli()
+        val day2Base = Instant.parse("2026-05-02T09:00:00Z").toEpochMilli()
+        val sb = StringBuilder(128 * 1024)
+        sb.append("{\"semanticSegments\":[{\"startTime\":\"2026-05-01T08:00:00Z\",\"timelinePath\":[")
+        for (i in 0 until 550) {
+            if (i > 0) sb.append(',')
+            val lat = 56.9400 + i * 0.0001
+            val ts = Instant.ofEpochMilli(day1Base + i * 10_000L)
+            sb.append("{\"point\":\"$lat°, 24.1000°\",\"time\":\"$ts\"}")
+        }
+        sb.append("],\"visit\":{\"topCandidate\":{\"semanticType\":\"HOME\",\"placeLocation\":{\"latLng\":\"56.9400°, 24.1000°\"}}}},")
+        sb.append("{\"startTime\":\"2026-05-02T09:00:00Z\",\"visit\":{\"topCandidate\":{\"semanticType\":\"WORK\",\"placeLocation\":{\"latLng\":\"56.9600°, 24.1200°\"}}}}],")
+        sb.append("\"rawSignals\":[")
+        for (i in 0 until 350) {
+            if (i > 0) sb.append(',')
+            val lat = 56.9950 + i * 0.0001
+            val ts = Instant.ofEpochMilli(day1Base + (550 + i) * 10_000L)
+            sb.append("{\"position\":{\"LatLng\":\"$lat°, 24.1000°\",\"timestamp\":\"$ts\"}}")
+        }
+        for (i in 0 until 250) {
+            sb.append(',')
+            val lat = 56.9500 + i * 0.0001
+            val ts = Instant.ofEpochMilli(day2Base + i * 10_000L)
+            sb.append("{\"position\":{\"LatLng\":\"$lat°, 24.1200°\",\"timestamp\":\"$ts\"}}")
+        }
+        sb.append("]}")
+
+        val tracksStore = LinkedHashMap<Long, TrackEntity>()
+        val pointsStore = LinkedHashMap<Long, MutableList<TrackPointEntity>>()
+        val waypointsStore = mutableListOf<WaypointEntity>()
+        var nextTrackId = 1L
+        var transactionCount = 0
+
+        val summary = TrackingRepository.persistImportStream(
+            inputStream = ByteArrayInputStream(sb.toString().toByteArray(Charsets.UTF_8)),
+            fallbackName = "Timeline.json",
+            maxBufferedPoints = 200,
+            runInTransaction = { block ->
+                transactionCount++
+                block()
+            },
+            insertTrack = { t ->
+                val id = nextTrackId++
+                tracksStore[id] = t.copy(id = id)
+                pointsStore[id] = mutableListOf()
+                id
+            },
+            insertPoints = { pts ->
+                pts.forEach { pt -> pointsStore.getOrPut(pt.trackId) { mutableListOf() }.add(pt) }
+            },
+            getTrackById = { id -> tracksStore[id] },
+            getPointsForTrack = { id -> pointsStore[id].orEmpty().sortedBy { it.timestampMs } },
+            updateTrack = { t -> tracksStore[t.id] = t },
+            insertWaypoints = { wpts -> waypointsStore.addAll(wpts) },
+            insertPlace = { }
+        )
+
+        assertEquals("GOOGLE_TIMELINE", summary.sourceFormat)
+        assertEquals("Same-day multi-batch chunks MUST merge into exactly 2 distinct daily tracks", 2, tracksStore.size)
+        assertEquals(2, summary.tracksCount)
+        assertEquals(1150, summary.pointsCount)
+        assertEquals(2, summary.waypointsCount)
+        assertEquals(2, waypointsStore.size)
+        assertTrue("Expected multi-batch transactions (>= 5), got $transactionCount", transactionCount >= 5)
+
+        val day1Track = tracksStore.values.first { it.name == "Timeline 2026-05-01" }
+        val day2Track = tracksStore.values.first { it.name == "Timeline 2026-05-02" }
+        assertEquals(900, day1Track.pointCount)
+        assertEquals(900, pointsStore[day1Track.id]?.size)
+        assertEquals(250, day2Track.pointCount)
+        assertEquals(250, pointsStore[day2Track.id]?.size)
+        assertTrue("Merged day 1 track must recompute full-day distance (> 5 km)", day1Track.distanceMeters > 5_000.0)
+        assertEquals(day1Base, day1Track.startedAtMs)
+    }
+
+    @Test
+    fun locationService_implementsLocationListenerCompatForApi26To28Safety() {
+        assertTrue(
+            "LocationTrackerService must implement LocationListenerCompat to avoid API 26-28 AbstractMethodError",
+            LocationListenerCompat::class.java.isAssignableFrom(LocationTrackerService::class.java)
+        )
+        val methods = LocationTrackerService::class.java.declaredMethods.map { it.name }.toSet()
+        assertTrue("onProviderEnabled must be overridden for dynamic fallback", "onProviderEnabled" in methods)
+        assertTrue("onProviderDisabled must be overridden for dynamic fallback", "onProviderDisabled" in methods)
     }
 }

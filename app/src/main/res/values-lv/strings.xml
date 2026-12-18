@@ -29,6 +29,11 @@
     <string name="status_paused">Pauzēts</string>
     <string name="status_auto_paused">Auto-pauze</string>
     <string name="status_ready">Gatavs</string>
+    <plurals name="sat_short_fmt">
+        <item quantity="zero">%1$d sat.</item>
+        <item quantity="one">%1$d sat.</item>
+        <item quantity="other">%1$d sat.</item>
+    </plurals>
     <string name="hud_waiting_gps">VektorLog • GPS…</string>
     <string name="geofence_entered">Ieradās</string>
     <string name="geofence_exited">Devās prom</string>
@@ -156,9 +161,17 @@
     <string name="snackbar_waypoint_saved_map_center">Punkts saglabāts kartes centrā (bez GPS): %1$s</string>
 
     <!-- GNSS Skyplot -->
-    <string name="gnss_grade_sats">Klase %1$s • %2$d/%3$d sat.</string>
+    <plurals name="gnss_grade_sats">
+        <item quantity="zero">Klase %1$s • %2$d/%3$d sat.</item>
+        <item quantity="one">Klase %1$s • %2$d/%3$d sat.</item>
+        <item quantity="other">Klase %1$s • %2$d/%3$d sat.</item>
+    </plurals>
     <string name="gnss_avg_cn0">Vid. C/N0: %1$.1f dB-Hz</string>
-    <string name="gnss_dual_band_l5">Divjoslu L5/E5a: %1$d uztverti</string>
+    <plurals name="gnss_dual_band_l5">
+        <item quantity="zero">Divjoslu L5/E5a: %1$d uztvertu</item>
+        <item quantity="one">Divjoslu L5/E5a: %1$d uztverts</item>
+        <item quantity="other">Divjoslu L5/E5a: %1$d uztverti</item>
+    </plurals>
     <string name="gnss_ttff">TTFF: %1$.1f s</string>
 
     <!-- Map Screen -->
@@ -170,7 +183,11 @@
     <string name="map_style_osm">OSM</string>
     <string name="map_style_topo">Topo</string>
     <string name="map_playback_title">▶ Atskaņot</string>
-    <string name="map_fog_cleared_fmt">Atklāts: %1$d šūnas • %2$s • Līm.%3$d %4$s</string>
+    <plurals name="map_fog_cleared_fmt">
+        <item quantity="zero">Atklāts: %1$d šūnu • %2$s • Līm.%3$d %4$s</item>
+        <item quantity="one">Atklāts: %1$d šūna • %2$s • Līm.%3$d %4$s</item>
+        <item quantity="other">Atklāts: %1$d šūnas • %2$s • Līm.%3$d %4$s</item>
+    </plurals>
     <string name="map_cd_center">Centrēt uz manu atrašanās vietu</string>
     <string name="map_cd_fit_bounds">Ietilpināt visus maršrutus</string>
     <string name="map_save_place_here">Saglabāt vietu šeit</string>
@@ -212,10 +229,26 @@
     <string name="track_toolkit_trim">Apgriezt sākumu / beigas</string>
     <string name="track_toolkit_split">Sadalīt maršrutu</string>
     <string name="track_detail_splits">Distances posmi</string>
-    <string name="track_snackbar_simplified">Maršruts vienkāršots: noņemti %1$d lieki punkti</string>
-    <string name="track_snackbar_outliers">Kļūdu tīrīšana: noņemti %1$d GPS lēcieni</string>
+    <plurals name="track_snackbar_simplified">
+        <item quantity="zero">Maršruts vienkāršots: noņemts %1$d lieku punktu</item>
+        <item quantity="one">Maršruts vienkāršots: noņemts %1$d lieks punkts</item>
+        <item quantity="other">Maršruts vienkāršots: noņemti %1$d lieki punkti</item>
+    </plurals>
+    <plurals name="track_snackbar_outliers">
+        <item quantity="zero">Kļūdu tīrīšana: noņemts %1$d GPS lēcienu</item>
+        <item quantity="one">Kļūdu tīrīšana: noņemts %1$d GPS lēciens</item>
+        <item quantity="other">Kļūdu tīrīšana: noņemti %1$d GPS lēcieni</item>
+    </plurals>
     <string name="track_snackbar_split">Sadalīts pie %1$d%% (izveidota 2. daļa)</string>
-    <string name="track_snackbar_trimmed">Apgriezti %1$d sākuma/beigu punkti</string>
+    <plurals name="track_snackbar_trimmed">
+        <item quantity="zero">Apgriezti %1$d sākuma/beigu punktu</item>
+        <item quantity="one">Apgriezts %1$d sākuma/beigu punkts</item>
+        <item quantity="other">Apgriezti %1$d sākuma/beigu punkti</item>
+    </plurals>
+    <string name="track_default_name_fmt">Maršruts %1$s</string>
+    <string name="track_part_name_fmt">%1$s (%2$d. daļa)</string>
+    <string name="track_merged_name_fmt">Apvienotais maršruts (%1$d)</string>
+    <string name="imported_track_default_name">Importētais maršruts</string>
     <string name="track_edit_dialog_title">Rediģēt maršrutu</string>
     <string name="track_edit_name_label">Maršruta nosaukums</string>
     <string name="track_edit_notes_label">Piezīmes</string>
@@ -234,7 +267,11 @@
     <string name="insights_best_streak">Labākā sērija</string>
     <string name="days_short_fmt">%1$d d.</string>
     <string name="insights_fog_rank">Pasaules pētnieks (Miglas karte)</string>
-    <string name="insights_fog_summary_fmt">Atklātas %1$d pasaules šūnas • izpētīti %2$s</string>
+    <plurals name="insights_fog_summary_fmt">
+        <item quantity="zero">Atklāts %1$d pasaules šūnu • izpētīti %2$s</item>
+        <item quantity="one">Atklāta %1$d pasaules šūna • izpētīti %2$s</item>
+        <item quantity="other">Atklātas %1$d pasaules šūnas • izpētīti %2$s</item>
+    </plurals>
     <string name="insights_last_7_days">Pēdējās 7 dienas</string>
     <string name="insights_mode_breakdown">Transporta veidi</string>
     <string name="insights_records">Personīgie rekordi</string>
@@ -244,7 +281,11 @@
     <string name="insights_record_biggest_climb">Lielākais kāpums</string>
     <string name="insights_places_title">Saglabātās vietas un privātuma zonas</string>
     <string name="insights_places_empty">Pievieno Mājas, Darbu vai Privātuma zonas, lai automātiski nosauktu pieturas laika joslā un slēptu privātās koordinātas eksportā.</string>
-    <string name="insights_place_meta_fmt">%1$d m • %2$s • %3$d apmekl.</string>
+    <plurals name="insights_place_meta_fmt">
+        <item quantity="zero">%1$d m • %2$s • %3$d apmeklējumu</item>
+        <item quantity="one">%1$d m • %2$s • %3$d apmeklējums</item>
+        <item quantity="other">%1$d m • %2$s • %3$d apmeklējumi</item>
+    </plurals>
     <string name="insights_add_place">Pievienot vietu</string>
     <string name="insights_geofence_log">Pēdējie ģeozonu notikumi</string>
     <string name="place_privacy_zone">Privātuma zona (slēpt eksportā)</string>
@@ -303,9 +344,19 @@
     <string name="settings_retention_title">Vēstures glabāšanas ilgums</string>
     <string name="settings_retention_forever">Mūžīgi</string>
     <string name="settings_import_file">Importēt GPX / KML / GeoJSON / Google Timeline</string>
+    <string name="settings_importing">Importē…</string>
     <string name="settings_import_failed">Neizdevās nolasīt izvēlēto failu</string>
     <string name="settings_import_empty_fmt">Imports (%1$s): %2$s</string>
-    <string name="settings_import_success_fmt">Importēti %1$d maršruti (%2$d pk.), %3$d atzīmes, %4$d vietas (%5$s)</string>
+    <plurals name="settings_import_success_fmt">
+        <item quantity="zero">Importēts %1$d maršrutu (%2$d pk.), %3$d atzīmes, %4$d vietas (%5$s)</item>
+        <item quantity="one">Importēts %1$d maršruts (%2$d pk.), %3$d atzīmes, %4$d vietas (%5$s)</item>
+        <item quantity="other">Importēti %1$d maršruti (%2$d pk.), %3$d atzīmes, %4$d vietas (%5$s)</item>
+    </plurals>
+    <plurals name="settings_import_partial_fmt">
+        <item quantity="zero">Importēts %1$d maršrutu (%2$d pk.) ar brīdinājumiem: %3$s</item>
+        <item quantity="one">Importēts %1$d maršruts (%2$d pk.) ar brīdinājumiem: %3$s</item>
+        <item quantity="other">Importēti %1$d maršruti (%2$d pk.) ar brīdinājumiem: %3$s</item>
+    </plurals>
     <string name="settings_export_backup">Eksportēt pilnu JSON kopiju</string>
     <string name="settings_section_diagnostics">Fona darbības diagnostika</string>
     <string name="diag_precise_gps">Precīza GPS atrašanās vieta</string>
@@ -332,4 +383,15 @@
     <string name="onboarding_default_profile">Noklusējuma profils</string>
     <string name="onboarding_next">Turpināt</string>
     <string name="onboarding_finish">Palaist VektorLog</string>
+
+    <!-- Shareable Route Card -->
+    <string name="card_redacted_notice">Maršruts slēpts (Privātuma zonā)</string>
+    <string name="card_stat_distance">DISTANCE</string>
+    <string name="card_stat_duration">ILGUMS</string>
+    <string name="card_stat_elev_gain">KĀPUMS</string>
+    <string name="card_stat_avg_speed">VID. ĀTRUMS</string>
+    <string name="card_stat_max_speed">MAKS. ĀTRUMS</string>
+    <string name="card_stat_points">PUNKTI</string>
+    <string name="card_footer_telemetry">100% lokāla GPS telemetrija</string>
+    <string name="card_footer_privacy_protected">Privātuma zonas aizsargātas</string>
 </resources>

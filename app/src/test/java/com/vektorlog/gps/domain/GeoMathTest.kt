@@ -124,5 +124,18 @@ class GeoMathTest {
         assertTrue(singlePt.zoom.isFinite() && singlePt.zoom <= 17.5)
         assertEquals(56.9496, singlePt.centerLat, 1e-4)
         assertEquals(24.1052, singlePt.centerLon, 1e-4)
+
+        // Non-finite viewport dimensions, padding, or bounds must stay finite and valid
+        val nanViewport = GeoMath.fitBoundsViewport(
+            bounds = latviaBounds,
+            viewportWidthPx = Double.NaN,
+            viewportHeightPx = -100.0,
+            paddingFraction = Double.POSITIVE_INFINITY
+        )
+        assertTrue(nanViewport.zoom.isFinite() && nanViewport.zoom in 2.0..17.5)
+        assertTrue(nanViewport.centerLat.isFinite() && nanViewport.centerLon.isFinite())
+
+        val nanBounds = GeoMath.fitBoundsViewport(GeoBounds(Double.NaN, Double.NaN, Double.NaN, Double.NaN))
+        assertTrue(nanBounds.zoom.isFinite() && nanBounds.centerLat.isFinite() && nanBounds.centerLon.isFinite())
     }
 }

@@ -123,7 +123,7 @@ fun TrackDetailScreen(
     var editTags by remember { mutableStateOf("") }
     var editMode by remember { mutableStateOf(TransportMode.UNKNOWN) }
 
-    LaunchedEffect(trackId, points.size, mapSizePx) {
+    LaunchedEffect(trackId, points.size, mapSizePx, fittedForTrack) {
         if (points.isNotEmpty() && !fittedForTrack && mapSizePx.width > 0 && mapSizePx.height > 0) {
             val bounds = GeoMath.computeBounds(points.map { GeoPoint(it.latitude, it.longitude) })
             if (bounds != null) {
@@ -472,7 +472,7 @@ fun TrackDetailScreen(
                                 scope.launch {
                                     val removed = repo.simplifyTrack(trackId, 5.0)
                                     snackbarHostState.showSnackbar(
-                                        context.getString(R.string.track_snackbar_simplified, removed)
+                                        context.resources.getQuantityString(R.plurals.track_snackbar_simplified, removed, removed)
                                     )
                                 }
                             },
@@ -485,7 +485,7 @@ fun TrackDetailScreen(
                                 scope.launch {
                                     val removed = repo.cleanTrackOutliers(trackId)
                                     snackbarHostState.showSnackbar(
-                                        context.getString(R.string.track_snackbar_outliers, removed)
+                                        context.resources.getQuantityString(R.plurals.track_snackbar_outliers, removed, removed)
                                     )
                                 }
                             },
@@ -647,7 +647,7 @@ fun TrackDetailScreen(
                         val removed = repo.trimTrack(trackId, startF, endF)
                         fittedForTrack = false
                         snackbarHostState.showSnackbar(
-                            context.getString(R.string.track_snackbar_trimmed, removed)
+                            context.resources.getQuantityString(R.plurals.track_snackbar_trimmed, removed, removed)
                         )
                     }
                 }) {

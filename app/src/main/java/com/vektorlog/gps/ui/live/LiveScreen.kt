@@ -798,14 +798,16 @@ fun LiveScreen(
                     }
                     val usedMapFallback = !telemetry.hasFix && lastKnown == null
                     val resolvedTitle = waypointTitle.ifBlank { waypointCategory.localizedLabel(context) }
+                    val noteToSave = waypointNote
+                    val categoryToSave = waypointCategory
                     scope.launch {
                         repo.addWaypoint(
                             latitude = lat,
                             longitude = lon,
                             altitudeM = alt,
                             title = resolvedTitle,
-                            note = waypointNote,
-                            category = waypointCategory
+                            note = noteToSave,
+                            category = categoryToSave
                         )
                         snackbarHostState.showSnackbar(
                             if (usedMapFallback) {

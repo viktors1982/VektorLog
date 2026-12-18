@@ -23,12 +23,15 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
@@ -70,6 +73,7 @@ import com.vektorlog.gps.data.model.CoordinateFormat
 import com.vektorlog.gps.data.model.TrackingProfile
 import com.vektorlog.gps.data.model.UnitSystem
 import com.vektorlog.gps.data.prefs.VektorLogSettings
+import com.vektorlog.gps.service.LocationTrackerService
 import com.vektorlog.gps.service.VektorLogTileService
 import com.vektorlog.gps.ui.labelRes
 import com.vektorlog.gps.ui.localizedLabel
@@ -99,6 +103,7 @@ fun SettingsScreen(
     var currentLanguage by remember { mutableStateOf(AppLocaleManager.getCurrentLanguage(context)) }
     var tileCacheBytes by remember { mutableLongStateOf(0L) }
     var diagRefreshTick by remember { mutableIntStateOf(0) }
+    var isImporting by remember { mutableStateOf(false) }
 
     // Local slider state to prevent spamming DataStore on every drag pixel
     var customIntervalSliderSec by remember(settings.customIntervalMs) {
@@ -133,39 +138,58 @@ fun SettingsScreen(
     val importLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.OpenDocument()
     ) { uri: Uri? ->
-        if (uri == null) return@rememberLauncherForActivityResult
+        if (uri == null || isImporting) return@rememberLauncherForActivityResult
+        isImporting = true
         scope.launch {
-            val summary = withContext(Dispatchers.IO) {
-                runCatching {
-                    val displayName = resolveDocumentDisplayName(context, uri)
-                        ?: uri.lastPathSegment
-                        ?: "Imported Track"
-                    context.contentResolver.openInputStream(uri)?.use { stream ->
-                        trackingRepo.importStream(stream, displayName)
+            try {
+                val defaultTrackFallback = context.getString(R.string.imported_track_default_name)
+                val summary = withContext(Dispatchers.IO) {
+                    runCatching {
+                        val displayName = resolveDocumentDisplayName(context, uri)
+                            ?: uri.lastPathSegment
+                            ?: defaultTrackFallback
+                        context.contentResolver.openInputStream(uri)?.use { stream ->
+                            trackingRepo.importStream(stream, displayName)
+                        }
+                    }.getOrNull()
+                }
+                if (summary == null) {
+                    snackbarHostState.showSnackbar(context.getString(R.string.settings_import_failed))
+                    return@launch
+                }
+                val msg = when {
+                    summary.tracksCount == 0 && summary.waypointsCount == 0 && summary.placesCount == 0 -> {
+                        context.getString(
+                            R.string.settings_import_empty_fmt,
+                            summary.sourceFormat,
+                            summary.warnings.joinToString()
+                        )
                     }
-                }.getOrNull()
+                    summary.sourceFormat == "JSON_ERROR" && summary.warnings.isNotEmpty() -> {
+                        context.resources.getQuantityString(
+                            R.plurals.settings_import_partial_fmt,
+                            summary.tracksCount,
+                            summary.tracksCount,
+                            summary.pointsCount,
+                            summary.warnings.joinToString()
+                        )
+                    }
+                    else -> {
+                        context.resources.getQuantityString(
+                            R.plurals.settings_import_success_fmt,
+                            summary.tracksCount,
+                            summary.tracksCount,
+                            summary.pointsCount,
+                            summary.waypointsCount,
+                            summary.placesCount,
+                            summary.sourceFormat
+                        )
+                    }
+                }
+                snackbarHostState.showSnackbar(msg)
+            } finally {
+                isImporting = false
             }
-            if (summary == null) {
-                snackbarHostState.showSnackbar(context.getString(R.string.settings_import_failed))
-                return@launch
-            }
-            val msg = if (summary.tracksCount == 0 && summary.waypointsCount == 0 && summary.placesCount == 0) {
-                context.getString(
-                    R.string.settings_import_empty_fmt,
-                    summary.sourceFormat,
-                    summary.warnings.joinToString()
-                )
-            } else {
-                context.getString(
-                    R.string.settings_import_success_fmt,
-                    summary.tracksCount,
-                    summary.pointsCount,
-                    summary.waypointsCount,
-                    summary.placesCount,
-                    summary.sourceFormat
-                )
-            }
-            snackbarHostState.showSnackbar(msg)
         }
     }
 
@@ -414,7 +438,7 @@ fun SettingsScreen(
                                     Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
                                     "package:${context.packageName}".toUri()
                                 )
-                                context.startActivity(intent)
+                                runCatching { context.startActivity(intent) }
                             } else {
                                 scope.launch { settingsRepo.setFloatingHud(enabled) }
                             }
@@ -487,10 +511,14 @@ fun SettingsScreen(
                                 selected = currentLanguage == lang,
                                 onClick = {
                                     currentLanguage = lang
+                                    val appCtx = context.applicationContext
                                     AppLocaleManager.setLanguage(context, lang)
-                                    VektorLogTileService.requestTileSync(context)
-                                    AppShortcutsManager.refreshShortcuts(AppLocaleManager.wrapContext(context))
-                                    scope.launch { VektorLogGlanceWidget.updateAll(context) }
+                                    VektorLogTileService.requestTileSync(appCtx)
+                                    AppShortcutsManager.refreshShortcuts(appCtx)
+                                    LocationTrackerService.refreshLocale(appCtx)
+                                    container.applicationScope.launch {
+                                        VektorLogGlanceWidget.updateAll(appCtx)
+                                    }
                                 },
                                 label = { Text(label, fontSize = 11.sp) }
                             )
@@ -523,9 +551,19 @@ fun SettingsScreen(
                     }
                     Button(
                         onClick = { importLauncher.launch(arrayOf("*/*")) },
+                        enabled = !isImporting,
                         modifier = Modifier.fillMaxWidth()
                     ) {
-                        Text(stringResource(R.string.settings_import_file))
+                        if (isImporting) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(16.dp),
+                                strokeWidth = 2.dp
+                            )
+                            Spacer(Modifier.width(8.dp))
+                            Text(stringResource(R.string.settings_importing))
+                        } else {
+                            Text(stringResource(R.string.settings_import_file))
+                        }
                     }
                     OutlinedButton(
                         onClick = {
@@ -578,7 +616,7 @@ fun SettingsScreen(
                             val intent = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
                                 data = "package:${context.packageName}".toUri()
                             }
-                            context.startActivity(intent)
+                            runCatching { context.startActivity(intent) }
                         },
                         modifier = Modifier.fillMaxWidth()
                     ) {

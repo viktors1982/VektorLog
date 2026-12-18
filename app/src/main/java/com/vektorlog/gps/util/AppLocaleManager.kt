@@ -101,6 +101,10 @@ object AppLocaleManager {
         }
         val locale = Locale.forLanguageTag(language.tag)
         Locale.setDefault(locale)
+        val currentLocales = base.resources.configuration.locales
+        if (!currentLocales.isEmpty && currentLocales[0].language == locale.language) {
+            return base
+        }
         val config = Configuration(base.resources.configuration)
         config.setLocale(locale)
         config.setLocales(LocaleList(locale))

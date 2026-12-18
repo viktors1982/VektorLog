@@ -202,24 +202,34 @@ object GeoMath {
         maxZoom: Double = 17.5,
         minNormalizedSpan: Double = 2e-5
     ): FittedViewport {
-        val southLat = min(bounds.minLat, bounds.maxLat)
-        val northLat = max(bounds.minLat, bounds.maxLat)
-        val westLon = min(bounds.minLon, bounds.maxLon)
-        val eastLon = max(bounds.minLon, bounds.maxLon)
+        val safeMinLat = if (bounds.minLat.isFinite()) bounds.minLat else 0.0
+        val safeMaxLat = if (bounds.maxLat.isFinite()) bounds.maxLat else safeMinLat
+        val safeMinLon = if (bounds.minLon.isFinite()) bounds.minLon else 0.0
+        val safeMaxLon = if (bounds.maxLon.isFinite()) bounds.maxLon else safeMinLon
+
+        val southLat = min(safeMinLat, safeMaxLat)
+        val northLat = max(safeMinLat, safeMaxLat)
+        val westLon = min(safeMinLon, safeMaxLon)
+        val eastLon = max(safeMinLon, safeMaxLon)
 
         val topLeft = latLonToNormalized(northLat, westLon)
         val bottomRight = latLonToNormalized(southLat, eastLon)
 
-        val spanX = max(minNormalizedSpan, abs(bottomRight.x - topLeft.x))
-        val spanY = max(minNormalizedSpan, abs(bottomRight.y - topLeft.y))
+        val safeMinSpan = if (minNormalizedSpan.isFinite() && minNormalizedSpan > 0.0) minNormalizedSpan else 2e-5
+        val spanX = max(safeMinSpan, abs(bottomRight.x - topLeft.x))
+        val spanY = max(safeMinSpan, abs(bottomRight.y - topLeft.y))
 
-        val pad = paddingFraction.coerceIn(0.2, 0.98)
-        val usableW = max(64.0, viewportWidthPx * pad)
-        val usableH = max(64.0, viewportHeightPx * pad)
+        val pad = (if (paddingFraction.isFinite()) paddingFraction else 0.78).coerceIn(0.2, 0.98)
+        val safeW = if (viewportWidthPx.isFinite() && viewportWidthPx > 0.0) viewportWidthPx else 720.0
+        val safeH = if (viewportHeightPx.isFinite() && viewportHeightPx > 0.0) viewportHeightPx else 720.0
+        val usableW = max(64.0, safeW * pad)
+        val usableH = max(64.0, safeH * pad)
 
+        val loZoom = if (minZoom.isFinite()) minZoom else 2.0
+        val hiZoom = max(loZoom, if (maxZoom.isFinite()) maxZoom else 17.5)
         val zoomX = ln(usableW / (256.0 * spanX)) / ln(2.0)
         val zoomY = ln(usableH / (256.0 * spanY)) / ln(2.0)
-        val zoom = min(zoomX, zoomY).coerceIn(minZoom, maxZoom)
+        val zoom = min(zoomX, zoomY).coerceIn(loZoom, hiZoom)
 
         val center = normalizedToLatLon(
             (topLeft.x + bottomRight.x) / 2.0,

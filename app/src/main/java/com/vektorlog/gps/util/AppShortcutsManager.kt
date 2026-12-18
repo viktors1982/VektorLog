@@ -21,29 +21,30 @@ object AppShortcutsManager {
 
     fun refreshShortcuts(context: Context) {
         runCatching {
+            val l10n = AppLocaleManager.wrapContext(context)
             val shortcuts = listOf(
                 buildShortcut(
                     context,
                     ShortcutAction.START_TRACKING,
-                    context.getString(R.string.shortcut_start_tracking),
+                    l10n.getString(R.string.shortcut_start_tracking),
                     R.drawable.ic_stat_vektorlog
                 ),
                 buildShortcut(
                     context,
                     ShortcutAction.DROP_PARKING_PIN,
-                    context.getString(R.string.shortcut_park_car),
+                    l10n.getString(R.string.shortcut_park_car),
                     R.drawable.ic_stat_vektorlog
                 ),
                 buildShortcut(
                     context,
                     ShortcutAction.OPEN_MAP,
-                    context.getString(R.string.shortcut_open_map),
+                    l10n.getString(R.string.shortcut_open_map),
                     R.drawable.ic_stat_vektorlog
                 ),
                 buildShortcut(
                     context,
                     ShortcutAction.OPEN_TIMELINE,
-                    context.getString(R.string.shortcut_open_timeline),
+                    l10n.getString(R.string.shortcut_open_timeline),
                     R.drawable.ic_stat_vektorlog
                 )
             )

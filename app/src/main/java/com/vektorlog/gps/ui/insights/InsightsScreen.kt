@@ -47,6 +47,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -177,8 +178,9 @@ fun InsightsScreen(
                         color = VektorColors.Emerald
                     )
                     Text(
-                        text = stringResource(
-                            R.string.insights_fog_summary_fmt,
+                        text = pluralStringResource(
+                            R.plurals.insights_fog_summary_fmt,
+                            fog.uniqueCellCount,
                             fog.uniqueCellCount,
                             FormatUtils.formatAreaKm2(fog.exploredAreaKm2)
                         ),
@@ -319,8 +321,9 @@ fun InsightsScreen(
                                             stringResource(pl.category.labelRes())
                                         }
                                         Text(
-                                            text = stringResource(
-                                                R.string.insights_place_meta_fmt,
+                                            text = pluralStringResource(
+                                                R.plurals.insights_place_meta_fmt,
+                                                pl.visitCount,
                                                 pl.radiusMeters.toInt(),
                                                 typeLabel,
                                                 pl.visitCount

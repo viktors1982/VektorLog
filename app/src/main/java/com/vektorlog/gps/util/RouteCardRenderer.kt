@@ -10,15 +10,17 @@ import android.graphics.Path
 import android.graphics.RectF
 import android.graphics.Shader
 import android.graphics.Typeface
+import com.vektorlog.gps.R
 import com.vektorlog.gps.data.local.SavedPlaceEntity
 import com.vektorlog.gps.data.local.TrackEntity
 import com.vektorlog.gps.data.local.TrackPointEntity
 import com.vektorlog.gps.data.model.UnitSystem
 import com.vektorlog.gps.domain.GeoMath
-import com.vektorlog.gps.domain.GeoPoint
 import com.vektorlog.gps.domain.PrivacyZoneRedactor
+import com.vektorlog.gps.ui.labelRes
 import java.io.File
 import java.io.FileOutputStream
+import java.util.Locale
 
 /**
  * Generates a crisp 1080x1350 OLED Pure Black route story card PNG with privacy-zone redaction,
@@ -70,6 +72,8 @@ object RouteCardRenderer {
     ): File {
         val visibleSegments = selectVisibleSegments(points, privacyZones, redactPrivacy)
         val drawPoints = visibleSegments.flatten()
+        val l10n = AppLocaleManager.wrapContext(context)
+        val l10nLocale = l10n.resources.configuration.locales.let { if (!it.isEmpty) it[0] else Locale.getDefault() }
 
         val width = 1080
         val height = 1350
@@ -102,7 +106,12 @@ object RouteCardRenderer {
             typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
             textAlign = Paint.Align.RIGHT
         }
-        canvas.drawText(track.transportMode.name, width - 84f, 122f, badgePaint)
+        canvas.drawText(
+            l10n.getString(track.transportMode.labelRes()).uppercase(l10nLocale),
+            width - 84f,
+            122f,
+            badgePaint
+        )
 
         val namePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = Color.WHITE
@@ -214,7 +223,7 @@ object RouteCardRenderer {
                 textAlign = Paint.Align.CENTER
             }
             canvas.drawText(
-                "Route Redacted (Inside Privacy Zone)",
+                l10n.getString(R.string.card_redacted_notice),
                 mapRect.centerX(),
                 mapRect.centerY(),
                 shieldPaint
@@ -223,12 +232,12 @@ object RouteCardRenderer {
 
         // Stats grid (2 rows x 3 columns)
         val stats = listOf(
-            "DISTANCE" to FormatUtils.formatDistance(track.distanceMeters, unitSystem),
-            "DURATION" to FormatUtils.formatDuration(track.totalDurationMs),
-            "ELEV GAIN" to "+${FormatUtils.formatAltitude(track.elevationGainM, unitSystem)}",
-            "AVG SPEED" to FormatUtils.formatSpeed(track.avgSpeedMps, unitSystem),
-            "MAX SPEED" to FormatUtils.formatSpeed(track.maxSpeedMps, unitSystem),
-            "POINTS" to "${track.pointCount}"
+            l10n.getString(R.string.card_stat_distance) to FormatUtils.formatDistance(track.distanceMeters, unitSystem),
+            l10n.getString(R.string.card_stat_duration) to FormatUtils.formatDuration(track.totalDurationMs),
+            l10n.getString(R.string.card_stat_elev_gain) to "+${FormatUtils.formatAltitude(track.elevationGainM, unitSystem)}",
+            l10n.getString(R.string.card_stat_avg_speed) to FormatUtils.formatSpeed(track.avgSpeedMps, unitSystem),
+            l10n.getString(R.string.card_stat_max_speed) to FormatUtils.formatSpeed(track.maxSpeedMps, unitSystem),
+            l10n.getString(R.string.card_stat_points) to "${track.pointCount}"
         )
 
         val labelPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -257,11 +266,11 @@ object RouteCardRenderer {
             textSize = 24f
         }
         val privacyNote = if (redactPrivacy && privacyZones.any { it.isPrivacyZone }) {
-            " • Privacy Zones Protected"
+            " • ${l10n.getString(R.string.card_footer_privacy_protected)}"
         } else {
             ""
         }
-        canvas.drawText("100% Local-First GPS Telemetry$privacyNote", 84f, height - 76f, footerPaint)
+        canvas.drawText("${l10n.getString(R.string.card_footer_telemetry)}$privacyNote", 84f, height - 76f, footerPaint)
 
         val dir = File(context.cacheDir, "cards").apply { mkdirs() }
         val file = File(dir, "vektorlog_route_${track.id}.png")

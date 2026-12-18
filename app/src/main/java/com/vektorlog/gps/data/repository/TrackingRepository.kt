@@ -2,6 +2,7 @@ package com.vektorlog.gps.data.repository
 
 import android.content.Context
 import androidx.room.withTransaction
+import com.vektorlog.gps.R
 import com.vektorlog.gps.data.local.GeofenceEventEntity
 import com.vektorlog.gps.data.local.PointCoordProjection
 import com.vektorlog.gps.data.local.SavedPlaceDao
@@ -26,6 +27,7 @@ import com.vektorlog.gps.domain.StreamImportSummary
 import com.vektorlog.gps.domain.TrackEditorEngine
 import com.vektorlog.gps.domain.TrackExporter
 import com.vektorlog.gps.domain.TrackImporter
+import com.vektorlog.gps.util.AppLocaleManager
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -235,6 +237,8 @@ class TrackingRepository(
         waypointDao.deleteWaypointById(id)
     }
 
+    private fun l10nContext(): Context = AppLocaleManager.wrapContext(context)
+
     suspend fun addSavedPlace(
         name: String,
         category: PlaceCategory,
@@ -245,9 +249,10 @@ class TrackingRepository(
         notifyOnEnter: Boolean,
         notifyOnExit: Boolean
     ): Long {
+        val defaultName = l10nContext().getString(R.string.place_default_name)
         return savedPlaceDao.insertPlace(
             SavedPlaceEntity(
-                name = name.trim().ifBlank { "Saved Place" },
+                name = name.trim().ifBlank { defaultName },
                 category = category,
                 latitude = latitude,
                 longitude = longitude,
@@ -318,10 +323,11 @@ class TrackingRepository(
         val splitIdx = (points.size * fraction.coerceIn(0.1f, 0.9f)).toInt()
         val (firstHalf, secondHalf) = TrackEditorEngine.split(points, splitIdx) ?: return null
 
+        val l10n = l10nContext()
         var newTrackId: Long? = null
         database.withTransaction {
             val updatedFirst = TrackEditorEngine.recomputeTrackMetadata(
-                base = track.copy(name = "${track.name} (Part 1)"),
+                base = track.copy(name = l10n.getString(R.string.track_part_name_fmt, track.name, 1)),
                 points = firstHalf,
                 preserveManualMode = true
             )
@@ -330,7 +336,7 @@ class TrackingRepository(
             trackDao.updateTrack(updatedFirst)
 
             val secondBase = TrackEntity(
-                name = "${track.name} (Part 2)",
+                name = l10n.getString(R.string.track_part_name_fmt, track.name, 2),
                 notes = track.notes,
                 tags = track.tags,
                 startedAtMs = secondHalf.first().timestampMs,
@@ -367,10 +373,11 @@ class TrackingRepository(
         val pointLists = tracks.map { trackDao.getPointsForTrack(it.id) }
         val sourceWaypoints = tracks.flatMap { waypointDao.getWaypointsForTrack(it.id) }
 
+        val defaultMerged = l10nContext().getString(R.string.track_merged_name_fmt, tracks.size)
         var newId: Long? = null
         database.withTransaction {
             val base = TrackEntity(
-                name = mergedName.trim().ifBlank { "Merged Track (${tracks.size})" },
+                name = mergedName.trim().ifBlank { defaultMerged },
                 notes = tracks.mapNotNull { it.notes.takeIf(String::isNotBlank) }.joinToString(" | "),
                 startedAtMs = tracks.first().startedAtMs,
                 isActive = false,
@@ -459,57 +466,22 @@ class TrackingRepository(
      * OOM-safe streaming import directly from an [InputStream] (e.g. Android `ContentResolver`),
      * persisting tracks and points in bounded batches so 100 MB+ Google Takeout `Records.json`
      * files import cleanly on low-RAM devices.
+     * Multi-batch chunks belonging to the same Google Timeline UTC day (e.g. >20k-point single day
+     * or combined `semanticSegments` + `rawSignals` exports) are merged into one daily track.
      */
     suspend fun importStream(inputStream: InputStream, fallbackName: String): StreamImportSummary {
-        val insertedTrackIds = ArrayList<Long>()
-        var sawMultipleTrackBatches = false
-        var trackBatchCount = 0
-
-        return TrackImporter.importStreamBatched(
+        return persistImportStream(
             inputStream = inputStream,
             fallbackName = fallbackName,
             maxBufferedPoints = TrackImporter.DEFAULT_STREAM_BATCH_POINTS,
-            onTrackBatch = { bundles ->
-                trackBatchCount++
-                if (trackBatchCount > 1) sawMultipleTrackBatches = true
-                database.withTransaction {
-                    for (bundle in bundles) {
-                        val id = trackDao.insertTrack(bundle.track.copy(id = 0L, isActive = false))
-                        insertedTrackIds.add(id)
-                        bundle.points.chunked(2_000).forEach { chunk ->
-                            trackDao.insertPoints(chunk.map { it.copy(id = 0L, trackId = id) })
-                        }
-                    }
-                }
-            },
-            onWaypoints = { waypoints, waypointTrackIndexMap, sourceFormat ->
-                database.withTransaction {
-                    val isBackup = sourceFormat == "VEKTORLOG_JSON"
-                    val isTimeline = sourceFormat == "GOOGLE_TIMELINE"
-                    val singleTrackId = if (!isBackup && !isTimeline && !sawMultipleTrackBatches && insertedTrackIds.size == 1) {
-                        insertedTrackIds.first()
-                    } else {
-                        null
-                    }
-                    waypoints.mapIndexed { idx, wpt ->
-                        val mappedTrackId = if (isBackup) {
-                            waypointTrackIndexMap[idx]?.let { insertedTrackIds.getOrNull(it) }
-                        } else {
-                            singleTrackId
-                        }
-                        wpt.copy(id = 0L, trackId = mappedTrackId)
-                    }.chunked(500).forEach { chunk ->
-                        waypointDao.insertWaypoints(chunk)
-                    }
-                }
-            },
-            onPlaces = { places ->
-                database.withTransaction {
-                    for (place in places) {
-                        savedPlaceDao.insertPlace(place.copy(id = 0L))
-                    }
-                }
-            }
+            runInTransaction = { block -> database.withTransaction { block() } },
+            insertTrack = { trackDao.insertTrack(it) },
+            insertPoints = { trackDao.insertPoints(it) },
+            getTrackById = { trackDao.getTrackById(it) },
+            getPointsForTrack = { trackDao.getPointsForTrack(it) },
+            updateTrack = { trackDao.updateTrack(it) },
+            insertWaypoints = { waypointDao.insertWaypoints(it) },
+            insertPlace = { savedPlaceDao.insertPlace(it) }
         )
     }
 
@@ -523,7 +495,115 @@ class TrackingRepository(
     }
 
     private fun defaultTrackName(epochMs: Long): String {
-        val fmt = SimpleDateFormat("MMM dd • HH:mm", Locale.getDefault())
-        return "Track ${fmt.format(Date(epochMs))}"
+        val l10n = l10nContext()
+        val locale = l10n.resources.configuration.locales.let { if (!it.isEmpty) it[0] else Locale.getDefault() }
+        val fmt = SimpleDateFormat("MMM dd • HH:mm", locale)
+        return l10n.getString(R.string.track_default_name_fmt, fmt.format(Date(epochMs)))
+    }
+
+    companion object {
+        /**
+         * Pure repository-level streaming persistence coordinator.
+         * Persists track/point/waypoint/place batches in bounded chunks and merges multi-batch
+         * chunks belonging to the same Google Timeline UTC day into a single daily track.
+         */
+        internal suspend fun persistImportStream(
+            inputStream: InputStream,
+            fallbackName: String,
+            maxBufferedPoints: Int = TrackImporter.DEFAULT_STREAM_BATCH_POINTS,
+            runInTransaction: suspend (suspend () -> Unit) -> Unit,
+            insertTrack: suspend (TrackEntity) -> Long,
+            insertPoints: suspend (List<TrackPointEntity>) -> Unit,
+            getTrackById: suspend (Long) -> TrackEntity?,
+            getPointsForTrack: suspend (Long) -> List<TrackPointEntity>,
+            updateTrack: suspend (TrackEntity) -> Unit,
+            insertWaypoints: suspend (List<WaypointEntity>) -> Unit,
+            insertPlace: suspend (SavedPlaceEntity) -> Unit
+        ): StreamImportSummary {
+            val insertedTrackIds = ArrayList<Long>()
+            val timelineTrackIdByDayName = HashMap<String, Long>()
+            val mergedTrackIds = LinkedHashSet<Long>()
+            var sawMultipleTrackBatches = false
+            var trackBatchCount = 0
+
+            val rawSummary = TrackImporter.importStreamBatched(
+                inputStream = inputStream,
+                fallbackName = fallbackName,
+                maxBufferedPoints = maxBufferedPoints,
+                onTrackBatch = { bundles ->
+                    trackBatchCount++
+                    if (trackBatchCount > 1) sawMultipleTrackBatches = true
+                    runInTransaction {
+                        for (bundle in bundles) {
+                            val isGoogleTimeline = bundle.track.importedSource == "GOOGLE_TIMELINE"
+                            val existingId = if (isGoogleTimeline) timelineTrackIdByDayName[bundle.track.name] else null
+                            val targetId = if (existingId != null) {
+                                mergedTrackIds.add(existingId)
+                                existingId
+                            } else {
+                                val id = insertTrack(bundle.track.copy(id = 0L, isActive = false))
+                                insertedTrackIds.add(id)
+                                if (isGoogleTimeline) {
+                                    timelineTrackIdByDayName[bundle.track.name] = id
+                                }
+                                id
+                            }
+                            bundle.points.chunked(2_000).forEach { chunk ->
+                                insertPoints(chunk.map { it.copy(id = 0L, trackId = targetId) })
+                            }
+                        }
+                    }
+                },
+                onWaypoints = { waypoints, waypointTrackIndexMap, sourceFormat ->
+                    runInTransaction {
+                        val isBackup = sourceFormat == "VEKTORLOG_JSON"
+                        val isTimeline = sourceFormat == "GOOGLE_TIMELINE"
+                        val singleTrackId = if (!isBackup && !isTimeline && !sawMultipleTrackBatches && insertedTrackIds.size == 1) {
+                            insertedTrackIds.first()
+                        } else {
+                            null
+                        }
+                        waypoints.mapIndexed { idx, wpt ->
+                            val mappedTrackId = if (isBackup) {
+                                waypointTrackIndexMap[idx]?.let { insertedTrackIds.getOrNull(it) }
+                            } else {
+                                singleTrackId
+                            }
+                            wpt.copy(id = 0L, trackId = mappedTrackId)
+                        }.chunked(500).forEach { chunk ->
+                            insertWaypoints(chunk)
+                        }
+                    }
+                },
+                onPlaces = { places ->
+                    runInTransaction {
+                        for (place in places) {
+                            insertPlace(place.copy(id = 0L))
+                        }
+                    }
+                }
+            )
+
+            // Recompute accurate summary stats for any Google Timeline day that spanned multiple stream batches
+            for (mergedId in mergedTrackIds) {
+                runInTransaction {
+                    val track = getTrackById(mergedId) ?: return@runInTransaction
+                    val allDayPts = getPointsForTrack(mergedId)
+                    if (allDayPts.isNotEmpty()) {
+                        val recomputed = TrackEditorEngine.recomputeTrackMetadata(
+                            base = track.copy(startedAtMs = allDayPts.first().timestampMs),
+                            points = allDayPts
+                        )
+                        updateTrack(recomputed)
+                    }
+                }
+            }
+
+            return if (mergedTrackIds.isNotEmpty()) {
+                rawSummary.copy(tracksCount = insertedTrackIds.size)
+            } else {
+                rawSummary
+            }
+        }
     }
 }
