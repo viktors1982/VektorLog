@@ -400,6 +400,7 @@
     <string name="live_solar_title">Daylight &amp; Sunset Safety</string>
     <string name="live_solar_times_fmt">Rise %1$s • Set %2$s • Elev %3$.0f°</string>
     <string name="live_solar_remaining_fmt">%1$s daylight left</string>
+    <string name="live_solar_sunrise_in_fmt">Sunrise in %1$s</string>
     <string name="live_solar_after_sunset">After sunset (twilight / night)</string>
     <string name="live_solar_polar_day">Polar Day (24h daylight)</string>
     <string name="live_solar_polar_night">Polar Night (no sunrise)</string>

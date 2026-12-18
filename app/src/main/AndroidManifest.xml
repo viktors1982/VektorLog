@@ -31,6 +31,13 @@
         android:name="android.hardware.sensor.compass"
         android:required="false" />
 
+    <!-- Android 11+ (API 30-36) package visibility required to bind system Text-to-Speech engine -->
+    <queries>
+        <intent>
+            <action android:name="android.intent.action.TTS_SERVICE" />
+        </intent>
+    </queries>
+
     <application
         android:name=".VektorLogApp"
         android:allowBackup="false"

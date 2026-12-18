@@ -412,7 +412,10 @@ fun SettingsScreen(
                         fontSize = 12.sp,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
-                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Row(
+                        modifier = Modifier.horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
                         listOf(500 to "500m", 1_000 to "1 km", 2_000 to "2 km", 5_000 to "5 km").forEach { (meters, lbl) ->
                             FilterChip(
                                 selected = settings.audioSplitIntervalMeters == meters,
@@ -527,7 +530,10 @@ fun SettingsScreen(
                     }
 
                     Text(stringResource(R.string.settings_units_label), fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Row(
+                        modifier = Modifier.horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
                         UnitSystem.entries.forEach { u ->
                             FilterChip(
                                 selected = settings.unitSystem == u,
@@ -538,7 +544,10 @@ fun SettingsScreen(
                     }
 
                     Text(stringResource(R.string.settings_coord_format_label), fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Row(
+                        modifier = Modifier.horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
                         CoordinateFormat.entries.forEach { fmt ->
                             FilterChip(
                                 selected = settings.coordinateFormat == fmt,
@@ -555,7 +564,10 @@ fun SettingsScreen(
                         onCheckedChange = { scope.launch { settingsRepo.setKeepScreenOnLive(it) } }
                     )
                     Text(stringResource(R.string.settings_language_label), fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Row(
+                        modifier = Modifier.horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
                         listOf(
                             AppLanguage.SYSTEM to stringResource(R.string.theme_system),
                             AppLanguage.ENGLISH to "English",
@@ -589,7 +601,10 @@ fun SettingsScreen(
                         fontSize = 12.sp,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
-                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Row(
+                        modifier = Modifier.horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
                         listOf(
                             0 to stringResource(R.string.settings_retention_forever),
                             30 to stringResource(R.string.days_short_fmt, 30),

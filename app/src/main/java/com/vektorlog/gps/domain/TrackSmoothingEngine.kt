@@ -45,7 +45,7 @@ object TrackSmoothingEngine {
         val t0 = sorted[0].timestampMs
         for (i in 0 until n) {
             val p = sorted[i]
-            eastObs[i] = (p.longitude - originLon) * metersPerDegLon
+            eastObs[i] = GeoMath.wrapDeltaLon(p.longitude - originLon) * metersPerDegLon
             northObs[i] = (p.latitude - originLat) * metersPerDegLat
             timesSec[i] = (p.timestampMs - t0) / 1000.0
             val acc = if (p.accuracyM.isFinite() && p.accuracyM > 1f) p.accuracyM.toDouble() else 8.0
@@ -61,7 +61,7 @@ object TrackSmoothingEngine {
                 pt
             } else {
                 val newLat = (originLat + smoothedNorth[i] / metersPerDegLat).coerceIn(-89.9999, 89.9999)
-                val newLon = (originLon + smoothedEast[i] / metersPerDegLon).coerceIn(-180.0, 180.0)
+                val newLon = GeoMath.normalizeLon(originLon + smoothedEast[i] / metersPerDegLon)
                 pt.copy(latitude = newLat, longitude = newLon)
             }
         }
@@ -186,14 +186,27 @@ object TrackSmoothingEngine {
         val n = altitudes.size
         if (n < 5) return altitudes
 
+        // Sanitize any non-finite values by carrying forward the last valid altitude
+        val clean = DoubleArray(n)
+        var lastValid = altitudes.firstOrNull { it.isFinite() } ?: 0.0
+        for (i in 0 until n) {
+            val v = altitudes[i]
+            if (v.isFinite()) {
+                lastValid = v
+                clean[i] = v
+            } else {
+                clean[i] = lastValid
+            }
+        }
+
         // Step 1: 3-point median despike removes single-point GPS altitude glitches
         val median = DoubleArray(n)
-        median[0] = altitudes[0]
-        median[n - 1] = altitudes[n - 1]
+        median[0] = clean[0]
+        median[n - 1] = clean[n - 1]
         for (i in 1 until n - 1) {
-            val a = altitudes[i - 1]
-            val b = altitudes[i]
-            val c = altitudes[i + 1]
+            val a = clean[i - 1]
+            val b = clean[i]
+            val c = clean[i + 1]
             median[i] = maxOf(minOf(a, b), minOf(maxOf(a, b), c))
         }
 
@@ -227,7 +240,7 @@ object TrackSmoothingEngine {
                 if (dist >= 4.0) {
                     (((smoothAlts[i] - smoothAlts[i - 1]) / dist) * 100.0).toFloat().coerceIn(-45f, 45f)
                 } else {
-                    pt.gradePercent
+                    0f
                 }
             }
             pt.copy(altitudeM = smoothAlts[i], gradePercent = grade)

@@ -186,8 +186,9 @@ object GnssGeometryEngine {
     }
 
     /**
-     * Repairs tunnel / GNSS-dropout gaps (> [gapThresholdMs] with movement between 40m..15km)
-     * by linearly interpolating intermediate points at [targetStepSec] cadence.
+     * Repairs tunnel / GNSS-dropout gaps (> [gapThresholdMs] up to 6 hours with movement between 40m..15km)
+     * by linearly interpolating intermediate points (antimeridian-safe) ensuring every repaired sub-interval
+     * is strictly below [gapThresholdMs] so re-auditing reports 0 remaining gaps and repair is idempotent.
      * Returns `(repairedPoints, insertedCount)`.
      */
     fun repairSignalGaps(
@@ -197,7 +198,10 @@ object GnssGeometryEngine {
     ): Pair<List<TrackPointEntity>, Int> {
         if (points.size < 2) return points to 0
         val sorted = points.sortedBy { it.timestampMs }
-        val stepMs = (targetStepSec * 1_000L).coerceIn(2_000L, 60_000L)
+        val safeThresholdMs = gapThresholdMs.coerceAtLeast(10_000L)
+        val stepMs = (targetStepSec * 1_000L).coerceIn(2_000L, (safeThresholdMs / 2L).coerceAtLeast(2_000L))
+        val maxSubIntervalMs = (safeThresholdMs * 0.8).toLong().coerceAtLeast(5_000L)
+        val maxRepairableGapMs = 6L * 3_600_000L
         val out = ArrayList<TrackPointEntity>(sorted.size + 32)
         var inserted = 0
 
@@ -207,24 +211,38 @@ object GnssGeometryEngine {
             val b = sorted[i]
             val dtMs = b.timestampMs - a.timestampMs
             val dist = GeoMath.distanceMeters(a.latitude, a.longitude, b.latitude, b.longitude)
-            if (dtMs >= gapThresholdMs && dist in 40.0..15_000.0) {
-                val steps = (dtMs / stepMs).toInt().coerceIn(2, 40)
+            if (dtMs in safeThresholdMs..maxRepairableGapMs && dist in 40.0..15_000.0) {
+                val minStepsToClearGap = ((dtMs + maxSubIntervalMs - 1L) / maxSubIntervalMs).toInt().coerceAtLeast(2)
+                val cadenceSteps = (dtMs / stepMs).toInt().coerceIn(2, 40)
+                val steps = max(minStepsToClearGap, cadenceSteps).coerceAtMost(450)
                 val avgSpd = (dist / (dtMs / 1000.0)).toFloat().coerceAtMost(90f)
                 val brg = GeoMath.bearingDegrees(a.latitude, a.longitude, b.latitude, b.longitude)
                 val grade = (((b.altitudeM - a.altitudeM) / dist) * 100.0).toFloat().coerceIn(-35f, 35f)
+                val dLon = GeoMath.wrapDeltaLon(b.longitude - a.longitude)
+                val cleanAcc = minOf(
+                    a.accuracyM.takeIf { it.isFinite() && it > 0f } ?: 12f,
+                    b.accuracyM.takeIf { it.isFinite() && it > 0f } ?: 12f,
+                    15f
+                )
                 for (s in 1 until steps) {
                     val f = s.toDouble() / steps.toDouble()
+                    val iLat = a.latitude + (b.latitude - a.latitude) * f
+                    val iLon = GeoMath.normalizeLon(a.longitude + dLon * f)
                     out.add(
                         a.copy(
                             id = 0L,
                             timestampMs = a.timestampMs + (dtMs * f).toLong(),
-                            latitude = a.latitude + (b.latitude - a.latitude) * f,
-                            longitude = a.longitude + (b.longitude - a.longitude) * f,
-                            rawLatitude = a.latitude + (b.latitude - a.latitude) * f,
-                            rawLongitude = a.longitude + (b.longitude - a.longitude) * f,
+                            latitude = iLat,
+                            longitude = iLon,
+                            rawLatitude = iLat,
+                            rawLongitude = iLon,
                             altitudeM = a.altitudeM + (b.altitudeM - a.altitudeM) * f,
+                            barometricAltitudeM = null,
                             speedMps = avgSpd,
                             bearingDeg = brg,
+                            accuracyM = cleanAcc,
+                            verticalAccuracyM = null,
+                            satellitesUsed = 0,
                             gradePercent = grade,
                             provider = "interpolated_gap"
                         )

@@ -297,7 +297,25 @@ object TrackExporter {
             else -> "Other"
         }
         val pts = redacted.points
-        val totalSec = (track.totalDurationMs / 1000.0).coerceAtLeast(1.0)
+        val cumDists = DoubleArray(pts.size)
+        var lapMaxSpeed = 0f
+        for (i in pts.indices) {
+            val sp = pts[i].speedMps
+            if (sp.isFinite() && sp > lapMaxSpeed) lapMaxSpeed = sp
+            if (i > 0) {
+                cumDists[i] = cumDists[i - 1] + GeoMath.distanceMeters(
+                    pts[i - 1].latitude, pts[i - 1].longitude, pts[i].latitude, pts[i].longitude
+                )
+            }
+        }
+        val lapDistM = if (pts.isNotEmpty()) cumDists.last() else 0.0
+        val lapTotalSec = if (pts.size >= 2) {
+            ((pts.last().timestampMs - pts.first().timestampMs) / 1000.0).coerceAtLeast(1.0)
+        } else if (pts.isEmpty()) {
+            0.0
+        } else {
+            1.0
+        }
         val bio = BiomechanicsAnalyticsEngine.analyze(pts, track.transportMode)
         val startIso = formatIso(pts.firstOrNull()?.timestampMs ?: track.startedAtMs)
 
@@ -310,20 +328,17 @@ object TrackExporter {
         sb.appendLine("""    <Activity Sport="$sport">""")
         sb.appendLine("      <Id>$startIso</Id>")
         sb.appendLine("""      <Lap StartTime="$startIso">""")
-        sb.appendLine(String.format(Locale.US, "        <TotalTimeSeconds>%.1f</TotalTimeSeconds>", totalSec))
-        sb.appendLine(String.format(Locale.US, "        <DistanceMeters>%.2f</DistanceMeters>", track.distanceMeters))
-        sb.appendLine(String.format(Locale.US, "        <MaximumSpeed>%.3f</MaximumSpeed>", track.maxSpeedMps))
+        sb.appendLine(String.format(Locale.US, "        <TotalTimeSeconds>%.1f</TotalTimeSeconds>", lapTotalSec))
+        sb.appendLine(String.format(Locale.US, "        <DistanceMeters>%.2f</DistanceMeters>", lapDistM))
+        sb.appendLine(String.format(Locale.US, "        <MaximumSpeed>%.3f</MaximumSpeed>", lapMaxSpeed))
         sb.appendLine("        <Calories>${bio.estimatedCaloriesKcal}</Calories>")
         sb.appendLine("        <Intensity>Active</Intensity>")
         sb.appendLine("        <TriggerMethod>Manual</TriggerMethod>")
         sb.appendLine("        <Track>")
 
-        var cumDist = 0.0
         for (i in pts.indices) {
             val pt = pts[i]
-            if (i > 0) {
-                cumDist += GeoMath.distanceMeters(pts[i - 1].latitude, pts[i - 1].longitude, pt.latitude, pt.longitude)
-            }
+            val cumDist = cumDists[i]
             sb.appendLine("          <Trackpoint>")
             sb.appendLine("            <Time>${formatIso(pt.timestampMs)}</Time>")
             sb.appendLine("            <Position>")
@@ -364,7 +379,8 @@ object TrackExporter {
         val sb = StringBuilder(redacted.points.size * 150 + 128)
         for (pt in redacted.points) {
             val zdt = Instant.ofEpochMilli(pt.timestampMs).atZone(ZoneOffset.UTC)
-            val timeStr = String.format(Locale.US, "%02d%02d%02d.00", zdt.hour, zdt.minute, zdt.second)
+            val centis = (zdt.nano / 10_000_000).coerceIn(0, 99)
+            val timeStr = String.format(Locale.US, "%02d%02d%02d.%02d", zdt.hour, zdt.minute, zdt.second, centis)
             val dateStr = String.format(Locale.US, "%02d%02d%02d", zdt.dayOfMonth, zdt.monthValue, zdt.year % 100)
             val (latDmm, latHem) = toNmeaCoord(pt.latitude, isLat = true)
             val (lonDmm, lonHem) = toNmeaCoord(pt.longitude, isLat = false)
@@ -467,8 +483,10 @@ object TrackExporter {
     internal fun toNmeaCoord(decimalDeg: Double, isLat: Boolean): Pair<String, String> {
         val hem = if (isLat) (if (decimalDeg >= 0.0) "N" else "S") else (if (decimalDeg >= 0.0) "E" else "W")
         val absVal = kotlin.math.abs(decimalDeg)
-        val deg = absVal.toInt()
-        val mins = (absVal - deg) * 60.0
+        // Use exact integer carry in 1/10000th-minute units so 59.99999' carries cleanly into +1° 00.0000'
+        val totalTenThousandthMin = kotlin.math.round(absVal * 600_000.0).toLong()
+        val deg = (totalTenThousandthMin / 600_000L).toInt()
+        val mins = (totalTenThousandthMin % 600_000L) / 10_000.0
         val fmt = if (isLat) "%02d%07.4f" else "%03d%07.4f"
         return String.format(Locale.US, fmt, deg, mins) to hem
     }

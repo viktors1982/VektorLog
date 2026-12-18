@@ -128,7 +128,9 @@ object BestEffortsEngine {
     }
 
     /**
-     * O(N) two-pointer sliding window with exact linear timestamp interpolation at the end boundary.
+     * O(N) two-pass (left-anchored + right-anchored) sliding window with exact linear timestamp
+     * interpolation at the floating boundary. Checking both knot-anchored directions guarantees
+     * the exact global optimum for any continuous piecewise-linear distance-time curve.
      */
     internal fun findFastestDistanceWindow(
         cumDist: DoubleArray,
@@ -141,8 +143,9 @@ object BestEffortsEngine {
         var bestElapsedMs = Long.MAX_VALUE
         var bestStart = 0
         var bestEnd = 0
-        var right = 1
 
+        // Pass 1: anchor left at knot `left`, interpolate exact crossing time on the right
+        var right = 1
         for (left in 0 until n - 1) {
             val targetCum = cumDist[left] + targetDistanceM
             while (right < n && cumDist[right] < targetCum) {
@@ -150,7 +153,6 @@ object BestEffortsEngine {
             }
             if (right >= n) break
 
-            // Interpolate exact crossing timestamp between (right - 1) and right
             val dPrev = cumDist[right - 1]
             val dCur = cumDist[right]
             val segSpan = dCur - dPrev
@@ -164,11 +166,33 @@ object BestEffortsEngine {
             }
         }
 
+        // Pass 2: anchor right at knot `r`, interpolate exact start time on the left
+        var left = 0
+        for (r in 1 until n) {
+            val startTargetCum = cumDist[r] - targetDistanceM
+            if (startTargetCum < cumDist[0] - 1e-6) continue
+            while (left + 1 < r && cumDist[left + 1] <= startTargetCum) {
+                left++
+            }
+            val d0 = cumDist[left]
+            val d1 = cumDist[left + 1]
+            val segSpan = d1 - d0
+            val frac = if (segSpan > 1e-6) ((startTargetCum - d0) / segSpan).coerceIn(0.0, 1.0) else 0.0
+            val interpolatedStartMs = timesMs[left] + ((timesMs[left + 1] - timesMs[left]) * frac).toLong()
+            val elapsed = timesMs[r] - interpolatedStartMs
+            if (elapsed in 1L until bestElapsedMs) {
+                bestElapsedMs = elapsed
+                bestStart = left
+                bestEnd = r
+            }
+        }
+
         return if (bestElapsedMs < Long.MAX_VALUE) Triple(bestElapsedMs, bestStart, bestEnd) else null
     }
 
     /**
-     * O(N) two-pointer sliding window finding max distance covered in any continuous [windowMs] interval.
+     * O(N) two-pass (left-anchored + right-anchored) sliding window finding exact max distance
+     * covered in any continuous [windowMs] interval.
      */
     internal fun findMaxDistanceInTimeWindow(
         cumDist: DoubleArray,
@@ -178,8 +202,9 @@ object BestEffortsEngine {
         val n = cumDist.size
         if (n < 2 || windowMs <= 0L) return 0.0
         var maxDist = 0.0
-        var right = 1
 
+        // Pass 1: anchor window start at knot `left`, interpolate distance at `left + windowMs`
+        var right = 1
         for (left in 0 until n - 1) {
             val targetTime = timesMs[left] + windowMs
             while (right < n && timesMs[right] < targetTime) {
@@ -193,6 +218,23 @@ object BestEffortsEngine {
             val frac = if (tSpan > 1e-6) ((targetTime - tPrev) / tSpan).coerceIn(0.0, 1.0) else 1.0
             val interpDist = cumDist[right - 1] + (cumDist[right] - cumDist[right - 1]) * frac
             val covered = interpDist - cumDist[left]
+            if (covered > maxDist) maxDist = covered
+        }
+
+        // Pass 2: anchor window end at knot `r`, interpolate distance at `r - windowMs`
+        var left = 0
+        for (r in 1 until n) {
+            val startTargetTime = timesMs[r] - windowMs
+            if (startTargetTime < timesMs[0]) continue
+            while (left + 1 < r && timesMs[left + 1] <= startTargetTime) {
+                left++
+            }
+            val t0 = timesMs[left]
+            val t1 = timesMs[left + 1]
+            val tSpan = (t1 - t0).toDouble()
+            val frac = if (tSpan > 1e-6) ((startTargetTime - t0) / tSpan).coerceIn(0.0, 1.0) else 0.0
+            val interpStartDist = cumDist[left] + (cumDist[left + 1] - cumDist[left]) * frac
+            val covered = cumDist[r] - interpStartDist
             if (covered > maxDist) maxDist = covered
         }
         return maxDist

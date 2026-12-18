@@ -64,10 +64,19 @@ object SpatialDiscoveryEngine {
 
         if (candidates.size < minVisits) return emptyList()
 
-        // Cap candidates for deterministic sub-10ms execution even with 5,000+ tracks
+        // Prioritize track start/end anchors ahead of dwell points when capping candidates
         val capped = if (candidates.size > 1_200) {
-            val step = candidates.size / 1_200.0
-            (0 until 1_200).map { candidates[(it * step).toInt()] }
+            val endpointCount = (tracks.size * 2).coerceAtMost(candidates.size)
+            val anchors = candidates.subList(0, endpointCount)
+            val dwells = candidates.subList(endpointCount, candidates.size)
+            if (anchors.size >= 1_200) {
+                val step = anchors.size / 1_200.0
+                (0 until 1_200).map { anchors[(it * step).toInt()] }
+            } else {
+                val rem = 1_200 - anchors.size
+                val step = dwells.size / rem.toDouble()
+                anchors + (0 until rem).map { dwells[(it * step).toInt().coerceAtMost(dwells.lastIndex)] }
+            }
         } else {
             candidates
         }
@@ -77,20 +86,25 @@ object SpatialDiscoveryEngine {
         val clusterId = IntArray(capped.size) { -1 }
         var nextCluster = 0
 
-        // Spatial bucket (~110m grid cells) for fast neighbor queries
+        // Spatial bucket (~111m latitude cells) for fast latitude-aware neighbor queries
         val buckets = HashMap<Long, MutableList<Int>>(capped.size)
         for (i in capped.indices) {
             val key = cellKey(capped[i].lat, capped[i].lon)
             buckets.getOrPut(key) { mutableListOf() }.add(i)
         }
 
+        val latRadiusCells = kotlin.math.ceil(epsMeters / 111.0).toLong().coerceIn(1L, 20L)
+
         fun regionQuery(idx: Int): List<Int> {
             val c = capped[idx]
             val latBucket = kotlin.math.floor(c.lat * 1000.0).toLong()
             val lonBucket = kotlin.math.floor(c.lon * 1000.0).toLong()
+            val cosLat = kotlin.math.cos(Math.toRadians(c.lat.coerceIn(-85.0, 85.0))).coerceAtLeast(0.05)
+            val lonCellMeters = 111.32 * cosLat
+            val lonRadiusCells = kotlin.math.ceil(epsMeters / lonCellMeters).toLong().coerceIn(2L, 40L)
             val neighbors = mutableListOf<Int>()
-            for (dLat in -1L..1L) {
-                for (dLon in -2L..2L) {
+            for (dLat in -latRadiusCells..latRadiusCells) {
+                for (dLon in -lonRadiusCells..lonRadiusCells) {
                     val key = ((latBucket + dLat) shl 32) xor ((lonBucket + dLon) and 0xFFFFFFFFL)
                     val list = buckets[key] ?: continue
                     for (other in list) {
@@ -145,7 +159,7 @@ object SpatialDiscoveryEngine {
         for (members in clusters) {
             if (members.isEmpty()) continue
             val distinctTracks = members.mapTo(HashSet()) { it.trackId }.size
-            if (distinctTracks < minVisits && members.size < minVisits * 2) continue
+            if (distinctTracks < minVisits) continue
 
             val centroidLat = members.map { it.lat }.average()
             val centroidLon = members.map { it.lon }.average()

@@ -217,7 +217,7 @@ object TrackImporter {
             header.startsWith("<") || header.contains("<gpx", ignoreCase = true) ||
                 header.contains("<kml", ignoreCase = true) ||
                 header.contains("<TrainingCenterDatabase", ignoreCase = true) ||
-                header.startsWith("\$GP") || header.startsWith("\$GN") -> {
+                looksLikeNmea(header) -> {
                 val text = readBoundedUtf8(bis, MAX_IN_MEMORY_FALLBACK_BYTES)
                     ?: return StreamImportSummary(
                         "TOO_LARGE",
@@ -269,7 +269,7 @@ object TrackImporter {
             header.startsWith("<") || header.contains("<gpx", ignoreCase = true) ||
                 header.contains("<kml", ignoreCase = true) ||
                 header.contains("<TrainingCenterDatabase", ignoreCase = true) ||
-                header.startsWith("\$GP") || header.startsWith("\$GN") -> {
+                looksLikeNmea(header) -> {
                 val text = readBoundedUtf8(bis, MAX_IN_MEMORY_FALLBACK_BYTES)
                     ?: return StreamImportSummary(
                         "TOO_LARGE",
@@ -780,8 +780,7 @@ object TrackImporter {
             trimmed.contains("<gpx", ignoreCase = true) -> importGpx(trimmed, fallbackName)
             trimmed.contains("<kml", ignoreCase = true) -> importKml(trimmed, fallbackName)
             trimmed.contains("<TrainingCenterDatabase", ignoreCase = true) -> importTcx(trimmed, fallbackName)
-            trimmed.startsWith("\$GP") || trimmed.startsWith("\$GN") || trimmed.contains("\$GPRMC") || trimmed.contains("\$GPGGA") ->
-                importNmea0183(trimmed, fallbackName)
+            looksLikeNmea(trimmed) -> importNmea0183(trimmed, fallbackName)
             else -> ImportResult("UNKNOWN", emptyList(), warnings = listOf("Unrecognized file format"))
         }
     }
@@ -1471,7 +1470,8 @@ object TrackImporter {
                 "biking", "cycling" -> TransportMode.CYCLING
                 else -> TransportMode.UNKNOWN
             }
-            val notes = extractTag(body, "Notes")?.let(::unescapeXml)?.takeIf { it.isNotBlank() }
+            val notes = (extractTag(body, "Notes") ?: extractTag(body, "Name"))
+                ?.let(::unescapeXml)?.takeIf { it.isNotBlank() }
             val trackName = notes ?: if (blocks.size == 1) fallbackName else "$fallbackName #${idx + 1}"
 
             val pts = mutableListOf<TrackPointEntity>()
@@ -1514,33 +1514,84 @@ object TrackImporter {
     }
 
     /**
-     * Imports NMEA 0183 logs ($GPRMC/$GNRMC + $GPGGA/$GNGGA) into a VektorLog track.
+     * Imports NMEA 0183 logs ($GPRMC/$GNRMC/$GLRMC/$GARMC + $GPGGA/$GNGGA/$GLGGA/$GAGGA)
+     * into a VektorLog track, validating XOR *CS checksums, preserving fractional seconds,
+     * matching GGA altitude/satellites strictly by UTC epoch (supporting both GGA-before-RMC
+     * and RMC-before-GGA ordering), and falling back cleanly to GGA-only captures.
      */
     fun importNmea0183(raw: String, fallbackName: String): ImportResult {
-        val pts = mutableListOf<TrackPointEntity>()
-        var lastAltM = 0.0
-        var lastSats = 0
+        val rmcPts = mutableListOf<TrackPointEntity>()
+        val ggaFallbackPts = mutableListOf<TrackPointEntity>()
+        var lastRmcTimeKey: String? = null
+        var pendingGgaTimeKey: String? = null
+        var pendingGgaAltM = 0.0
+        var pendingGgaSats = 0
+        var lastKnownAltM = 0.0
+        var lastKnownSats = 0
         var fallbackDate = LocalDate.now(ZoneOffset.UTC)
         val baseTime = System.currentTimeMillis()
 
         for (rawLine in raw.lineSequence()) {
             val line = rawLine.trim()
             if (!line.startsWith("$")) continue
-            val body = line.substring(1).substringBefore('*')
+            val starIdx = line.indexOf('*')
+            val body = if (starIdx > 1) {
+                val expectedCs = line.substring(starIdx + 1).take(2).uppercase()
+                val rawBody = line.substring(1, starIdx)
+                if (expectedCs.length == 2 && TrackExporter.nmeaChecksum(rawBody) != expectedCs) {
+                    continue // Skip corrupted NMEA sentence failing XOR checksum
+                }
+                rawBody
+            } else {
+                line.substring(1)
+            }
             val fields = body.split(',')
             if (fields.size < 10) continue
             val sentence = fields[0].uppercase()
 
             if (sentence.endsWith("GGA")) {
-                val alt = fields.getOrNull(9)?.toDoubleOrNull()
-                if (alt != null && alt.isFinite()) lastAltM = alt
-                val sats = fields.getOrNull(7)?.toIntOrNull()
-                if (sats != null && sats >= 0) lastSats = sats
-                // If the log only has GGA without RMC, we still keep alt/sats updated for RMC;
-                // also parse GGA-only points when no RMC precedes them
-                if (pts.isNotEmpty() && fields.getOrNull(1)?.take(6) != null) {
-                    val last = pts.last()
-                    pts[pts.lastIndex] = last.copy(altitudeM = lastAltM, satellitesUsed = lastSats)
+                val fixQuality = fields.getOrNull(6)?.toIntOrNull() ?: 0
+                val timeField = fields.getOrNull(1)?.trim().orEmpty()
+                val timeKey = normalizeNmeaTimeKey(timeField)
+                val alt = fields.getOrNull(9)?.toDoubleOrNull()?.takeIf { it.isFinite() }
+                val sats = fields.getOrNull(7)?.toIntOrNull()?.takeIf { it >= 0 }
+                if (alt != null) {
+                    pendingGgaAltM = alt
+                    lastKnownAltM = alt
+                }
+                if (sats != null) {
+                    pendingGgaSats = sats
+                    lastKnownSats = sats
+                }
+                pendingGgaTimeKey = timeKey
+
+                // Only enrich the previous RMC point if this GGA belongs to the EXACT same UTC epoch
+                if (rmcPts.isNotEmpty() && timeKey != null && timeKey == lastRmcTimeKey) {
+                    val last = rmcPts.last()
+                    rmcPts[rmcPts.lastIndex] = last.copy(
+                        altitudeM = alt ?: last.altitudeM,
+                        satellitesUsed = sats ?: last.satellitesUsed
+                    )
+                }
+
+                // Also collect valid GGA fixes in case the log contains GGA sentences without RMC
+                if (fixQuality > 0) {
+                    val lat = parseNmeaDegMin(fields.getOrNull(2), fields.getOrNull(3))
+                    val lon = parseNmeaDegMin(fields.getOrNull(4), fields.getOrNull(5))
+                    if (lat != null && lon != null && isValidLatLon(lat, lon)) {
+                        val ts = parseNmeaUtcMillis(fallbackDate, timeField) ?: (baseTime + ggaFallbackPts.size * 1_000L)
+                        ggaFallbackPts.add(
+                            TrackPointEntity(
+                                trackId = 0L,
+                                timestampMs = ts,
+                                latitude = lat,
+                                longitude = lon,
+                                altitudeM = alt ?: lastKnownAltM,
+                                satellitesUsed = sats ?: lastKnownSats,
+                                provider = "nmea"
+                            )
+                        )
+                    }
                 }
             } else if (sentence.endsWith("RMC")) {
                 if (fields.getOrNull(2)?.uppercase() != "A") continue
@@ -1559,37 +1610,33 @@ object TrackImporter {
                         runCatching { LocalDate.of(2000 + yy, mm, dd) }.getOrNull()?.let { fallbackDate = it }
                     }
                 }
-                val timeField = fields.getOrNull(1)
-                val ts = if (timeField != null && timeField.length >= 6) {
-                    val hh = timeField.substring(0, 2).toIntOrNull() ?: 0
-                    val mi = timeField.substring(2, 4).toIntOrNull() ?: 0
-                    val ss = timeField.substring(4, 6).toIntOrNull() ?: 0
-                    runCatching {
-                        fallbackDate.atTime(hh.coerceIn(0, 23), mi.coerceIn(0, 59), ss.coerceIn(0, 59))
-                            .toInstant(ZoneOffset.UTC).toEpochMilli()
-                    }.getOrDefault(baseTime + pts.size * 1_000L)
-                } else {
-                    baseTime + pts.size * 1_000L
-                }
+                val timeField = fields.getOrNull(1)?.trim().orEmpty()
+                val timeKey = normalizeNmeaTimeKey(timeField)
+                val ts = parseNmeaUtcMillis(fallbackDate, timeField) ?: (baseTime + rmcPts.size * 1_000L)
+                val matchedGga = timeKey != null && timeKey == pendingGgaTimeKey
+                val alt = if (matchedGga) pendingGgaAltM else lastKnownAltM
+                val sats = if (matchedGga) pendingGgaSats else lastKnownSats
+                lastRmcTimeKey = timeKey
 
-                pts.add(
+                rmcPts.add(
                     TrackPointEntity(
                         trackId = 0L,
                         timestampMs = ts,
                         latitude = lat,
                         longitude = lon,
-                        altitudeM = lastAltM,
+                        altitudeM = alt,
                         speedMps = (speedKnots / 1.943844f).coerceAtLeast(0f),
                         bearingDeg = course,
-                        satellitesUsed = lastSats,
+                        satellitesUsed = sats,
                         provider = "nmea"
                     )
                 )
             }
         }
 
+        val pts = if (rmcPts.isNotEmpty()) rmcPts else ggaFallbackPts
         if (pts.isEmpty()) {
-            return ImportResult("NMEA", emptyList(), warnings = listOf("No valid NMEA RMC fixes found"))
+            return ImportResult("NMEA", emptyList(), warnings = listOf("No valid NMEA RMC/GGA fixes found"))
         }
         pts.sortBy { it.timestampMs }
         val base = TrackEntity(
@@ -1601,6 +1648,40 @@ object TrackImporter {
             sourceFormat = "NMEA",
             tracks = listOf(ImportedTrackBundle(TrackEditorEngine.recomputeTrackMetadata(base, pts), pts))
         )
+    }
+
+    private fun looksLikeNmea(text: String): Boolean {
+        val upper = text.uppercase()
+        return upper.contains("\$GPRMC") || upper.contains("\$GNRMC") ||
+            upper.contains("\$GLRMC") || upper.contains("\$GARMC") || upper.contains("\$GBRMC") ||
+            upper.contains("\$GPGGA") || upper.contains("\$GNGGA") ||
+            upper.contains("\$GLGGA") || upper.contains("\$GAGGA") || upper.contains("\$GBGGA")
+    }
+
+    private fun normalizeNmeaTimeKey(timeField: String): String? {
+        if (timeField.length < 6) return null
+        val hhmmss = timeField.substring(0, 6)
+        if (!hhmmss.all { it.isDigit() }) return null
+        val dot = timeField.indexOf('.')
+        val frac = if (dot >= 6) timeField.substring(dot + 1).take(3).padEnd(3, '0') else "000"
+        return "$hhmmss.$frac"
+    }
+
+    private fun parseNmeaUtcMillis(date: LocalDate, timeField: String): Long? {
+        if (timeField.length < 6) return null
+        val hh = timeField.substring(0, 2).toIntOrNull() ?: return null
+        val mi = timeField.substring(2, 4).toIntOrNull() ?: return null
+        val ss = timeField.substring(4, 6).toIntOrNull() ?: return null
+        val dot = timeField.indexOf('.')
+        val millis = if (dot >= 6) {
+            val fracStr = timeField.substring(dot + 1).takeWhile { it.isDigit() }
+            if (fracStr.isEmpty()) 0 else (("0.$fracStr").toDoubleOrNull()?.times(1000.0)?.toInt() ?: 0).coerceIn(0, 999)
+        } else 0
+        return runCatching {
+            date.atTime(hh.coerceIn(0, 23), mi.coerceIn(0, 59), ss.coerceIn(0, 59), millis * 1_000_000)
+                .toInstant(ZoneOffset.UTC)
+                .toEpochMilli()
+        }.getOrNull()
     }
 
     private fun parseNmeaDegMin(raw: String?, hem: String?): Double? {

@@ -79,6 +79,7 @@ object KinematicDynamicsEngine {
 
             val v1 = effectiveSpeed(prev, if (i >= 2) sorted[i - 2] else null)
             val v2 = effectiveSpeed(cur, prev)
+            if (v1 == null || v2 == null) continue
 
             val longAccelMps2 = ((v2 - v1) / dtSec).coerceIn(-14.0, 14.0)
             val longG = longAccelMps2 / GRAVITY
@@ -88,18 +89,17 @@ object KinematicDynamicsEngine {
                 pkeNumerator += (v2 * v2 - v1 * v1)
             }
 
-            // Compute lateral cornering G only when moving fast enough that heading is reliable (> 2.5 m/s)
+            // Compute lateral cornering G only when moving fast enough (> 2.5 m/s) AND both headings are known
             val avgSpeed = (v1 + v2) / 2.0
             val latG = if (avgSpeed >= 2.5 && segDist >= 3.0) {
-                val b1 = if (prev.bearingDeg > 0f) prev.bearingDeg else if (i >= 2) {
-                    GeoMath.bearingDegrees(sorted[i - 2].latitude, sorted[i - 2].longitude, prev.latitude, prev.longitude)
-                } else 0f
-                val b2 = if (cur.bearingDeg > 0f) cur.bearingDeg else {
-                    GeoMath.bearingDegrees(prev.latitude, prev.longitude, cur.latitude, cur.longitude)
+                val bearings = resolveBearingPair(sorted, i)
+                if (bearings != null) {
+                    val dDeg = GeoMath.relativeTurnDegrees(bearings.first, bearings.second).toDouble()
+                    val omegaRadPerSec = Math.toRadians(dDeg) / dtSec
+                    ((avgSpeed * omegaRadPerSec) / GRAVITY).coerceIn(-1.5, 1.5)
+                } else {
+                    0.0
                 }
-                val dDeg = GeoMath.relativeTurnDegrees(b1, b2).toDouble()
-                val omegaRadPerSec = Math.toRadians(dDeg) / dtSec
-                ((avgSpeed * omegaRadPerSec) / GRAVITY).coerceIn(-1.5, 1.5)
             } else {
                 0.0
             }
@@ -163,11 +163,29 @@ object KinematicDynamicsEngine {
         )
     }
 
-    private fun effectiveSpeed(pt: TrackPointEntity, prev: TrackPointEntity?): Double {
+    private fun resolveBearingPair(sorted: List<TrackPointEntity>, i: Int): Pair<Float, Float>? {
+        val prev = sorted[i - 1]
+        val cur = sorted[i]
+        val prevHasSensor = prev.bearingDeg.isFinite() && prev.bearingDeg > 0f
+        val curHasSensor = cur.bearingDeg.isFinite() && cur.bearingDeg > 0f
+        if (prevHasSensor && curHasSensor) {
+            return prev.bearingDeg to cur.bearingDeg
+        }
+        // Geometric chord bearings require at least 2 prior points so point 1 never defaults to 0° North
+        if (i < 2) return null
+        val prevPrev = sorted[i - 2]
+        val prevChordDist = GeoMath.distanceMeters(prevPrev.latitude, prevPrev.longitude, prev.latitude, prev.longitude)
+        if (prevChordDist < 3.0) return null
+        val b1 = if (prevHasSensor) prev.bearingDeg else GeoMath.bearingDegrees(prevPrev.latitude, prevPrev.longitude, prev.latitude, prev.longitude)
+        val b2 = if (curHasSensor) cur.bearingDeg else GeoMath.bearingDegrees(prev.latitude, prev.longitude, cur.latitude, cur.longitude)
+        return b1 to b2
+    }
+
+    private fun effectiveSpeed(pt: TrackPointEntity, prev: TrackPointEntity?): Double? {
         if (pt.speedMps.isFinite() && pt.speedMps >= 0.1f) return pt.speedMps.toDouble()
-        if (prev == null) return 0.0
+        if (prev == null) return null
         val dt = (pt.timestampMs - prev.timestampMs) / 1000.0
-        if (dt < 0.4) return 0.0
+        if (dt < 0.4) return null
         val d = GeoMath.distanceMeters(prev.latitude, prev.longitude, pt.latitude, pt.longitude)
         return (d / dt).coerceIn(0.0, 120.0)
     }

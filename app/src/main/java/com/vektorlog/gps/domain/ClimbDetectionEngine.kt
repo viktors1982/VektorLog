@@ -128,6 +128,14 @@ object ClimbDetectionEngine {
                 if (alt >= peakAlt) {
                     peakAlt = alt
                     peakIdx = i
+                } else if (alt < smoothAlt[startIdx]) {
+                    // Dropped below the original climb floor before closing: anchor at the deeper valley floor
+                    if (peakIdx > startIdx && peakAlt - smoothAlt[startIdx] >= minGainM) {
+                        rawSegments.add(startIdx to peakIdx)
+                    }
+                    startIdx = i
+                    peakIdx = i
+                    peakAlt = alt
                 } else {
                     val dropFromPeak = peakAlt - alt
                     val flatDistFromPeak = cumDist[i] - cumDist[peakIdx]
@@ -169,10 +177,11 @@ object ClimbDetectionEngine {
             val avgGrade = (gainM / distM) * 100.0
             if (avgGrade < minAvgGradePct) continue
 
-            // Compute max rolling ~80m window grade inside the climb
+            // Compute max rolling ~80m window grade inside the climb via O(N) two-pointer scan
             var maxWindowGrade = avgGrade
+            var m = trimS + 1
             for (k in trimS until trimE) {
-                var m = k + 1
+                if (m <= k) m = k + 1
                 while (m < trimE && cumDist[m] - cumDist[k] < 80.0) m++
                 val wDist = cumDist[m] - cumDist[k]
                 if (wDist >= 30.0) {

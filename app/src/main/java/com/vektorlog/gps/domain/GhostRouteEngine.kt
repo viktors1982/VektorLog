@@ -125,9 +125,10 @@ object GhostRouteEngine {
         val b = points[hi]
         val span = (b.timestampMs - a.timestampMs).coerceAtLeast(1L).toDouble()
         val f = ((targetTs - a.timestampMs) / span).coerceIn(0.0, 1.0)
+        val dLon = GeoMath.wrapDeltaLon(b.longitude - a.longitude)
         return GeoPoint(
             latitude = a.latitude + (b.latitude - a.latitude) * f,
-            longitude = a.longitude + (b.longitude - a.longitude) * f
+            longitude = GeoMath.normalizeLon(a.longitude + dLon * f)
         )
     }
 
@@ -149,9 +150,10 @@ object GhostRouteEngine {
         val refLatRad = Math.toRadians((aLat + bLat) / 2.0)
         val mLat = 111_132.92
         val mLon = (111_319.49 * cos(refLatRad)).coerceAtLeast(1000.0)
-        val px = (pLon - aLon) * mLon
+        val dLonAB = GeoMath.wrapDeltaLon(bLon - aLon)
+        val px = GeoMath.wrapDeltaLon(pLon - aLon) * mLon
         val py = (pLat - aLat) * mLat
-        val bx = (bLon - aLon) * mLon
+        val bx = dLonAB * mLon
         val by = (bLat - aLat) * mLat
         val lenSq = bx * bx + by * by
         val t = if (lenSq <= 1e-9) 0.0 else ((px * bx + py * by) / lenSq).coerceIn(0.0, 1.0)
@@ -161,7 +163,7 @@ object GhostRouteEngine {
             distanceM = sqrt(dx * dx + dy * dy),
             t = t,
             projLat = aLat + (bLat - aLat) * t,
-            projLon = aLon + (bLon - aLon) * t
+            projLon = GeoMath.normalizeLon(aLon + dLonAB * t)
         )
     }
 }

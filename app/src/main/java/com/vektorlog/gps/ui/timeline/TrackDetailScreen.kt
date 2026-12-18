@@ -130,7 +130,6 @@ fun TrackDetailScreen(
     val points by remember(trackId) { repo.observePointsForTrack(trackId) }.collectAsStateWithLifecycle(initialValue = emptyList())
     val waypoints by remember(trackId) { repo.observeWaypointsForTrack(trackId) }.collectAsStateWithLifecycle(initialValue = emptyList())
     val allTracks by repo.allTracksFlow.collectAsStateWithLifecycle(initialValue = emptyList())
-    val allPointCoords by repo.allPointCoordsFlow.collectAsStateWithLifecycle(initialValue = emptyList())
     val activeGhost by repo.ghostTrack.collectAsStateWithLifecycle()
 
     val analytics = remember(track, points, settings.unitSystem) {
@@ -178,12 +177,22 @@ fun TrackDetailScreen(
             withContext(Dispatchers.Default) { GnssGeometryEngine.auditTrack(points) }
         } else null
     }
-    val routeMatches by produceState<RouteMatchSummary?>(initialValue = null, track, points, allTracks, allPointCoords) {
+    val routeMatches by produceState<RouteMatchSummary?>(initialValue = null, track, points, allTracks) {
         val t = track
         value = if (t != null && points.size >= 4 && allTracks.size >= 2) {
-            withContext(Dispatchers.Default) {
-                val coordsByTrack = allPointCoords.groupBy { it.trackId }
-                RouteSimilarityEngine.findMatchedRoutes(t, points, allTracks, coordsByTrack)
+            val candidateIds = withContext(Dispatchers.Default) {
+                RouteSimilarityEngine.selectCandidateTrackIds(t, points, allTracks)
+            }
+            if (candidateIds.isEmpty()) {
+                null
+            } else {
+                val candidateCoords = withContext(Dispatchers.IO) {
+                    repo.getPointCoordsForTracks(candidateIds)
+                }
+                withContext(Dispatchers.Default) {
+                    val coordsByTrack = candidateCoords.groupBy { it.trackId }
+                    RouteSimilarityEngine.findMatchedRoutes(t, points, allTracks, coordsByTrack)
+                }
             }
         } else null
     }

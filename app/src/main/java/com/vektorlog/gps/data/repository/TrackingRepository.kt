@@ -224,12 +224,27 @@ class TrackingRepository(
 
     suspend fun getAllTracks(): List<TrackEntity> = trackDao.getAllTracks()
 
+    suspend fun getPointCoordsForTracks(trackIds: List<Long>): List<PointCoordProjection> {
+        if (trackIds.isEmpty()) return emptyList()
+        val out = ArrayList<PointCoordProjection>()
+        trackIds.distinct().chunked(500).forEach { chunk ->
+            out.addAll(trackDao.getPointCoordsForTracks(chunk))
+        }
+        return out
+    }
+
     suspend fun getAllPlaces(): List<SavedPlaceEntity> = savedPlaceDao.getAllPlaces()
 
     suspend fun getPrivacyZones(): List<SavedPlaceEntity> = savedPlaceDao.getPrivacyZones()
 
     suspend fun deleteTrack(trackId: Long) {
         trackDao.deleteTrackById(trackId)
+        if (_ghostTrack.value?.id == trackId) {
+            _ghostTrack.value = null
+            _ghostTrackPoints.value = emptyList()
+            _ghostRouteStatus.value = null
+            settingsRepository.setActiveGhostTrackId(-1L)
+        }
     }
 
     suspend fun updateTrackMetadata(

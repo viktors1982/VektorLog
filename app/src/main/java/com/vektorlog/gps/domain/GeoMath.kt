@@ -140,6 +140,28 @@ object GeoMath {
     }
 
     /**
+     * Shortest signed longitude delta (lon2 - lon1) wrapped into [-180, 180] degrees
+     * so antimeridian (±180°) crossings never wrap the wrong way around Earth.
+     */
+    fun wrapDeltaLon(dLon: Double): Double {
+        if (!dLon.isFinite()) return 0.0
+        var d = dLon % 360.0
+        if (d > 180.0) d -= 360.0
+        if (d < -180.0) d += 360.0
+        return d
+    }
+
+    /**
+     * Normalizes any longitude angle into [-180, 180] degrees.
+     */
+    fun normalizeLon(lon: Double): Double {
+        if (!lon.isFinite()) return 0.0
+        var l = ((lon + 180.0) % 360.0 + 360.0) % 360.0 - 180.0
+        if (l == -180.0 && lon > 0.0) l = 180.0
+        return l
+    }
+
+    /**
      * Perpendicular distance in meters from point P to segment AB using local equirectangular tangent plane.
      */
     fun perpendicularDistanceMeters(
@@ -155,9 +177,9 @@ object GeoMath {
         val metersPerDegLat = 111_132.92
         val metersPerDegLon = 111_319.49 * cos(refLatRad)
 
-        val px = (pLon - aLon) * metersPerDegLon
+        val px = wrapDeltaLon(pLon - aLon) * metersPerDegLon
         val py = (pLat - aLat) * metersPerDegLat
-        val bx = (bLon - aLon) * metersPerDegLon
+        val bx = wrapDeltaLon(bLon - aLon) * metersPerDegLon
         val by = (bLat - aLat) * metersPerDegLat
 
         val lenSq = bx * bx + by * by

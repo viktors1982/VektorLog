@@ -80,6 +80,9 @@ interface TrackDao {
     @Query("SELECT trackId, latitude, longitude, speedMps, altitudeM, timestampMs, gradePercent, transportMode, accuracyM FROM track_points ORDER BY timestampMs ASC")
     suspend fun getAllPointCoords(): List<PointCoordProjection>
 
+    @Query("SELECT trackId, latitude, longitude, speedMps, altitudeM, timestampMs, gradePercent, transportMode, accuracyM FROM track_points WHERE trackId IN (:trackIds) ORDER BY timestampMs ASC")
+    suspend fun getPointCoordsForTracks(trackIds: List<Long>): List<PointCoordProjection>
+
     @Query("SELECT COUNT(*) FROM track_points")
     suspend fun getTotalPointCount(): Int
 

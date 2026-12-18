@@ -62,6 +62,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.vektorlog.gps.R
 import com.vektorlog.gps.VektorLogContainer
 import com.vektorlog.gps.data.model.PlaceCategory
+import com.vektorlog.gps.data.model.TrackingProfile
 import com.vektorlog.gps.data.prefs.VektorLogSettings
 import com.vektorlog.gps.domain.BatteryEfficiencyEngine
 import com.vektorlog.gps.domain.CarbonMobilityEngine
@@ -436,10 +437,14 @@ fun InsightsScreen(
                             Text(stringResource(R.string.insights_battery_title), fontWeight = FontWeight.Bold)
                         }
                         batteryBenchmarks.forEach { b ->
+                            val profileLabel = TrackingProfile.entries
+                                .firstOrNull { it.name == b.profileName }
+                                ?.localizedLabel()
+                                ?: b.profileName
                             Text(
                                 text = stringResource(
                                     R.string.insights_battery_row_fmt,
-                                    b.profileName,
+                                    profileLabel,
                                     b.sampleTracks,
                                     b.avgDrainPctPerHour,
                                     b.estimatedFullChargeHours

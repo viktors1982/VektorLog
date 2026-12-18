@@ -411,6 +411,7 @@
     <string name="live_solar_title">Dienasgaisma un saulriets</string>
     <string name="live_solar_times_fmt">Lēkts %1$s • Riets %2$s • Saule %3$.0f°</string>
     <string name="live_solar_remaining_fmt">Atlikusi %1$s gaisma</string>
+    <string name="live_solar_sunrise_in_fmt">Saullēkts pēc %1$s</string>
     <string name="live_solar_after_sunset">Pēc saulrieta (krēsla / nakts)</string>
     <string name="live_solar_polar_day">Polārā diena (24h gaisma)</string>
     <string name="live_solar_polar_night">Polārā nakts (bez lēkta)</string>

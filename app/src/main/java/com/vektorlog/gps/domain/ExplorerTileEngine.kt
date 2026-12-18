@@ -75,10 +75,11 @@ object ExplorerTileEngine {
                 val dist = GeoMath.distanceMeters(pr.latitude, pr.longitude, p.latitude, p.longitude)
                 if (dist in 150.0..10_000.0) {
                     val steps = (dist / 120.0).toInt().coerceIn(1, 50)
+                    val dLon = GeoMath.wrapDeltaLon(p.longitude - pr.longitude)
                     for (s in 1 until steps) {
                         val f = s.toDouble() / steps.toDouble()
                         val iLat = pr.latitude + (p.latitude - pr.latitude) * f
-                        val iLon = pr.longitude + (p.longitude - pr.longitude) * f
+                        val iLon = GeoMath.normalizeLon(pr.longitude + dLon * f)
                         addPointTiles(iLat, iLon, dim14, dim17, tiles14, tiles17)
                     }
                 }

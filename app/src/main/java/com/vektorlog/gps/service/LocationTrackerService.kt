@@ -126,6 +126,9 @@ class LocationTrackerService : LifecycleService(), LocationListenerCompat, Senso
     private var lastWidgetPushMs: Long = 0L
     private var lastAnnouncedSplitDistanceM: Double = 0.0
     private var lastAnnouncedSplitTimeMs: Long = 0L
+    private var lastAnnouncedSplitMovingMs: Long = 0L
+    private var lastSplitStepM: Double = 0.0
+    private var lastAudioCuesEnabled: Boolean = false
     private var lastOffRouteAlertMs: Long = 0L
 
     override fun attachBaseContext(newBase: Context) {
@@ -387,8 +390,12 @@ class LocationTrackerService : LifecycleService(), LocationListenerCompat, Senso
                 trackLossM = analytics.elevationLossM
                 trackMaxSpeedMps = analytics.maxSpeedMps
                 trackPointCount = pts.size
-                lastAnnouncedSplitDistanceM = analytics.distanceMeters
+                val stepM = currentSettings.audioSplitIntervalMeters.coerceAtLeast(250).toDouble()
+                lastAnnouncedSplitDistanceM = kotlin.math.floor(analytics.distanceMeters / stepM) * stepM
                 lastAnnouncedSplitTimeMs = pts.lastOrNull()?.timestampMs ?: track.startedAtMs
+                lastAnnouncedSplitMovingMs = analytics.movingDurationMs
+                lastSplitStepM = stepM
+                lastAudioCuesEnabled = currentSettings.audioSplitCuesEnabled
                 lastOffRouteAlertMs = 0L
                 startLat = track.startLat ?: pts.firstOrNull()?.latitude
                 startLon = track.startLon ?: pts.firstOrNull()?.longitude
@@ -465,6 +472,9 @@ class LocationTrackerService : LifecycleService(), LocationListenerCompat, Senso
                 trackPointCount = 0
                 lastAnnouncedSplitDistanceM = 0.0
                 lastAnnouncedSplitTimeMs = System.currentTimeMillis()
+                lastAnnouncedSplitMovingMs = 0L
+                lastSplitStepM = currentSettings.audioSplitIntervalMeters.coerceAtLeast(250).toDouble()
+                lastAudioCuesEnabled = currentSettings.audioSplitCuesEnabled
                 lastOffRouteAlertMs = 0L
                 lastFixTimeMs = 0L
                 lastGpsFixTimeMs = 0L
@@ -546,6 +556,7 @@ class LocationTrackerService : LifecycleService(), LocationListenerCompat, Senso
         }
         activeTrack = null
         repository.setTrackingState(TrackingState.IDLE)
+        repository.updateGhostRouteStatus(null)
         repository.updateLiveTelemetry(
             repository.liveTelemetry.value.copy(
                 activeTrackId = null,
@@ -862,6 +873,9 @@ class LocationTrackerService : LifecycleService(), LocationListenerCompat, Senso
             trackPointCount = 0
             lastAnnouncedSplitDistanceM = 0.0
             lastAnnouncedSplitTimeMs = fix.timestampMs
+            lastAnnouncedSplitMovingMs = 0L
+            lastSplitStepM = settings.audioSplitIntervalMeters.coerceAtLeast(250).toDouble()
+            lastAudioCuesEnabled = settings.audioSplitCuesEnabled
             lastOffRouteAlertMs = 0L
             lastFixTimeMs = 0L
             lastGpsFixTimeMs = 0L
@@ -1071,22 +1085,40 @@ class LocationTrackerService : LifecycleService(), LocationListenerCompat, Senso
             repository.updateGhostRouteStatus(null)
         }
 
-        // Trigger Hands-Free TTS Audio Split Cues on distance milestones
+        // Trigger Hands-Free TTS Audio Split Cues on whole distance milestones
         if (settings.audioSplitCuesEnabled && settings.audioSplitIntervalMeters >= 250) {
             val stepM = settings.audioSplitIntervalMeters.toDouble()
-            val deltaFromLastSplit = trackDistanceM - lastAnnouncedSplitDistanceM
-            if (deltaFromLastSplit >= stepM) {
-                val splitElapsedSec = ((fix.timestampMs - lastAnnouncedSplitTimeMs) / 1000.0).coerceAtLeast(1.0)
-                val splitSpeed = (deltaFromLastSplit / splitElapsedSec).toFloat()
+            // Re-align split cursor cleanly if audio cues were just toggled ON or interval changed mid-track
+            if (!lastAudioCuesEnabled || lastSplitStepM != stepM) {
+                lastAudioCuesEnabled = true
+                lastSplitStepM = stepM
                 lastAnnouncedSplitDistanceM = kotlin.math.floor(trackDistanceM / stepM) * stepM
                 lastAnnouncedSplitTimeMs = fix.timestampMs
-                audioCueCoach.announceSplit(
-                    distanceMeters = lastAnnouncedSplitDistanceM,
-                    splitSpeedMps = splitSpeed,
-                    elevationGainM = trackGainM,
-                    unitSystem = settings.unitSystem
+                lastAnnouncedSplitMovingMs = trackMovingMs
+            } else {
+                val splitDecision = evaluateSplitCue(
+                    trackDistanceM = trackDistanceM,
+                    lastAnnouncedMilestoneM = lastAnnouncedSplitDistanceM,
+                    stepM = stepM,
+                    trackMovingMs = trackMovingMs,
+                    lastAnnouncedMovingMs = lastAnnouncedSplitMovingMs,
+                    nowMs = fix.timestampMs,
+                    lastAnnouncedTimeMs = lastAnnouncedSplitTimeMs
                 )
+                if (splitDecision != null) {
+                    lastAnnouncedSplitDistanceM = splitDecision.milestoneMeters
+                    lastAnnouncedSplitMovingMs = trackMovingMs
+                    lastAnnouncedSplitTimeMs = fix.timestampMs
+                    audioCueCoach.announceSplit(
+                        distanceMeters = splitDecision.milestoneMeters,
+                        splitSpeedMps = splitDecision.splitSpeedMps,
+                        elevationGainM = trackGainM,
+                        unitSystem = settings.unitSystem
+                    )
+                }
             }
+        } else {
+            lastAudioCuesEnabled = false
         }
 
         // Evaluate Saved Places Geofences
@@ -1348,6 +1380,36 @@ class LocationTrackerService : LifecycleService(), LocationListenerCompat, Senso
         const val EXTRA_RESUME_EXISTING = "extra_resume_existing"
         const val EXTRA_WAYPOINT_CATEGORY = "extra_waypoint_category"
         const val EXTRA_WAYPOINT_TITLE = "extra_waypoint_title"
+
+        internal data class SplitCueDecision(
+            val milestoneMeters: Double,
+            val splitSpeedMps: Float
+        )
+
+        /**
+         * Pure milestone split-cue evaluator using moving time (so pauses don't distort spoken pace)
+         * and whole-interval floor alignment (so crash/reboot recovery fires on the exact next km/mi).
+         */
+        internal fun evaluateSplitCue(
+            trackDistanceM: Double,
+            lastAnnouncedMilestoneM: Double,
+            stepM: Double,
+            trackMovingMs: Long,
+            lastAnnouncedMovingMs: Long,
+            nowMs: Long,
+            lastAnnouncedTimeMs: Long
+        ): SplitCueDecision? {
+            if (!trackDistanceM.isFinite() || stepM < 250.0) return null
+            val currentMilestoneM = kotlin.math.floor(trackDistanceM / stepM) * stepM
+            if (currentMilestoneM <= lastAnnouncedMilestoneM + 1e-6) return null
+            val coveredSinceMilestone = (trackDistanceM - lastAnnouncedMilestoneM).coerceAtLeast(stepM)
+            val movingDeltaMs = (trackMovingMs - lastAnnouncedMovingMs).coerceAtLeast(0L)
+            val wallDeltaMs = (nowMs - lastAnnouncedTimeMs).coerceAtLeast(1_000L)
+            val effectiveSec = ((if (movingDeltaMs >= 1_000L) movingDeltaMs else wallDeltaMs) / 1000.0)
+                .coerceAtLeast(1.0)
+            val speed = (coveredSinceMilestone / effectiveSec).toFloat().coerceIn(0f, 320f)
+            return SplitCueDecision(milestoneMeters = currentMilestoneM, splitSpeedMps = speed)
+        }
 
         internal data class ProviderRegistrationPlan(
             val useGps: Boolean,

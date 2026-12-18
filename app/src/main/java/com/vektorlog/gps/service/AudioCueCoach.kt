@@ -1,6 +1,8 @@
 package com.vektorlog.gps.service
 
 import android.content.Context
+import android.content.res.Configuration
+import android.media.AudioAttributes
 import android.speech.tts.TextToSpeech
 import com.vektorlog.gps.R
 import com.vektorlog.gps.data.model.UnitSystem
@@ -10,8 +12,9 @@ import java.util.Locale
 
 /**
  * Hands-free Android Text-to-Speech (TTS) audio coach for distance splits and off-route alerts.
- * Respects the active EN/LV locale selected in VektorLog Settings and gracefully no-ops if
- * a device has no TTS engine installed.
+ * Respects the active EN/LV locale selected in VektorLog Settings, falls back cleanly to English
+ * strings if the device lacks Latvian TTS voice data, queues an early announcement while binding,
+ * and gracefully no-ops if a device has no TTS engine installed.
  */
 class AudioCueCoach(private val context: Context) {
 
@@ -19,19 +22,36 @@ class AudioCueCoach(private val context: Context) {
     private var tts: TextToSpeech? = null
     @Volatile
     private var isReady: Boolean = false
+    @Volatile
+    private var useEnglishFallback: Boolean = false
+    @Volatile
+    private var pendingBuilder: ((Context) -> String)? = null
 
+    @Synchronized
     fun ensureInitialized() {
         if (tts != null) return
         runCatching {
             tts = TextToSpeech(context.applicationContext) { status ->
                 if (status == TextToSpeech.SUCCESS) {
                     isReady = true
+                    tts?.setAudioAttributes(
+                        AudioAttributes.Builder()
+                            .setUsage(AudioAttributes.USAGE_ASSISTANCE_NAVIGATION_GUIDANCE)
+                            .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                            .build()
+                    )
                     applyCurrentLocale()
+                    val queued = pendingBuilder
+                    pendingBuilder = null
+                    if (queued != null) {
+                        speak(queued(speechContext()))
+                    }
                 }
             }
         }
     }
 
+    @Synchronized
     fun applyCurrentLocale() {
         val engine = tts ?: return
         if (!isReady) return
@@ -42,6 +62,9 @@ class AudioCueCoach(private val context: Context) {
         val res = runCatching { engine.setLanguage(locale) }.getOrDefault(TextToSpeech.LANG_NOT_SUPPORTED)
         if (res == TextToSpeech.LANG_MISSING_DATA || res == TextToSpeech.LANG_NOT_SUPPORTED) {
             runCatching { engine.setLanguage(Locale.US) }
+            useEnglishFallback = true
+        } else {
+            useEnglishFallback = false
         }
     }
 
@@ -51,39 +74,56 @@ class AudioCueCoach(private val context: Context) {
         elevationGainM: Double,
         unitSystem: UnitSystem
     ) {
-        if (!isReady) {
-            ensureInitialized()
-            return
+        val builder: (Context) -> String = { l10n ->
+            val distText = FormatUtils.formatDistance(distanceMeters, unitSystem)
+            val paceText = if (splitSpeedMps.isFinite() && splitSpeedMps >= 0.25f) {
+                FormatUtils.formatPace(splitSpeedMps, unitSystem)
+            } else {
+                FormatUtils.formatSpeed(splitSpeedMps, unitSystem)
+            }
+            val elevText = FormatUtils.formatAltitude(elevationGainM, unitSystem)
+            l10n.getString(R.string.tts_split_announcement, distText, paceText, elevText)
         }
-        val l10n = AppLocaleManager.wrapContext(context)
-        val distText = FormatUtils.formatDistance(distanceMeters, unitSystem)
-        val paceText = FormatUtils.formatPace(splitSpeedMps, unitSystem)
-        val elevText = FormatUtils.formatAltitude(elevationGainM, unitSystem)
-        val spoken = l10n.getString(R.string.tts_split_announcement, distText, paceText, elevText)
-        speak(spoken)
+        speakOrQueue(builder)
     }
 
     fun announceOffRoute(offRouteMeters: Double, unitSystem: UnitSystem) {
+        val builder: (Context) -> String = { l10n ->
+            val distText = FormatUtils.formatDistance(offRouteMeters, unitSystem)
+            l10n.getString(R.string.tts_off_route_warning, distText)
+        }
+        speakOrQueue(builder)
+    }
+
+    private fun speakOrQueue(builder: (Context) -> String) {
         if (!isReady) {
+            pendingBuilder = builder
             ensureInitialized()
             return
         }
-        val l10n = AppLocaleManager.wrapContext(context)
-        val distText = FormatUtils.formatDistance(offRouteMeters, unitSystem)
-        speak(l10n.getString(R.string.tts_off_route_warning, distText))
+        applyCurrentLocale()
+        speak(builder(speechContext()))
+    }
+
+    private fun speechContext(): Context {
+        if (!useEnglishFallback) return AppLocaleManager.wrapContext(context)
+        val cfg = Configuration(context.resources.configuration)
+        cfg.setLocale(Locale.US)
+        return context.createConfigurationContext(cfg)
     }
 
     private fun speak(text: String) {
         val engine = tts ?: return
         if (!isReady || text.isBlank()) return
-        applyCurrentLocale()
         runCatching {
             engine.speak(text, TextToSpeech.QUEUE_FLUSH, null, "vektor_cue_${System.currentTimeMillis()}")
         }
     }
 
+    @Synchronized
     fun shutdown() {
         isReady = false
+        pendingBuilder = null
         runCatching {
             tts?.stop()
             tts?.shutdown()

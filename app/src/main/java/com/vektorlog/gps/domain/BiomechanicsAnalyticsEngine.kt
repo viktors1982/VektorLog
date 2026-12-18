@@ -115,8 +115,8 @@ object BiomechanicsAnalyticsEngine {
         gapSeries.add(gradeAdjustedSpeedMps(sorted.first().speedMps, sorted.first().gradePercent))
 
         var totalDistM = 0.0
-        var totalGainM = 0.0
         var weightedEffortDist = 0.0
+        var movingWeightedEffortDist = 0.0
         var movingSec = 0.0
         var toblerSec = 0.0
 
@@ -125,6 +125,11 @@ object BiomechanicsAnalyticsEngine {
             val cur = sorted[i]
             val dist = GeoMath.distanceMeters(prev.latitude, prev.longitude, cur.latitude, cur.longitude)
             val dtSec = ((cur.timestampMs - prev.timestampMs) / 1000.0).coerceAtLeast(0.0)
+            // Guard against GPS teleport glitches inflating calories or GAP speed
+            if (dist > 150.0 && dtSec > 0.0 && dist / dtSec > 320.0) {
+                gapSeries.add(0f)
+                continue
+            }
             val dAlt = smoothedAlt[i] - smoothedAlt[i - 1]
             val gradeFrac = if (dist >= 4.0) (dAlt / dist).coerceIn(-0.45, 0.45) else 0.0
             val gradePct = (gradeFrac * 100.0).toFloat()
@@ -137,12 +142,15 @@ object BiomechanicsAnalyticsEngine {
 
             gapSeries.add(gradeAdjustedSpeedMps(segSpeed, gradePct))
             totalDistM += dist
-            if (dAlt > 0.0) totalGainM += dAlt
 
             val ratio = minettiEffortRatio(gradeFrac)
-            weightedEffortDist += dist * ratio
+            val segWeighted = dist * ratio
+            if (dtSec < 300.0) {
+                weightedEffortDist += segWeighted
+            }
             if (segSpeed >= 0.45f && dtSec < 300.0) {
                 movingSec += dtSec
+                movingWeightedEffortDist += segWeighted
             }
             if (dist > 0.5) {
                 toblerSec += dist / toblerWalkingSpeedMps(gradeFrac)
@@ -153,13 +161,13 @@ object BiomechanicsAnalyticsEngine {
         val (hystGainM, _) = BarometerAltitudeEngine.computeGainLoss(smoothedAlt)
         val effectiveGainM = max(hystGainM, 0.0)
 
-        val effortMult = if (totalDistM > 1.0) {
+        val effortMult = if (totalDistM > 1.0 && weightedEffortDist > 0.0) {
             (weightedEffortDist / totalDistM).toFloat().coerceIn(0.65f, 3.0f)
         } else {
             1f
         }
-        val avgGapSpeed = if (movingSec > 1.0) {
-            (weightedEffortDist / movingSec).toFloat()
+        val avgGapSpeed = if (movingSec > 1.0 && movingWeightedEffortDist > 0.0) {
+            (movingWeightedEffortDist / movingSec).toFloat()
         } else {
             0f
         }

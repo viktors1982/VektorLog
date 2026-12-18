@@ -99,8 +99,56 @@ object RouteSimilarityEngine {
     }
 
     /**
+     * Fast metadata-only pre-filter returning historical track IDs that could geometrically match
+     * [targetTrack] (within ±22% length & endpoint proximity). Avoids loading all points in the DB.
+     */
+    fun selectCandidateTrackIds(
+        targetTrack: TrackEntity,
+        targetPoints: List<TrackPointEntity>,
+        allTracks: List<TrackEntity>,
+        maxFrechetRatio: Double = 0.08,
+        minFrechetAllowanceM: Double = 90.0,
+        maxFrechetCapM: Double = 450.0
+    ): List<Long> {
+        if (targetPoints.size < 4 || targetTrack.distanceMeters < 200.0) return emptyList()
+        val allowedFrechetM = (targetTrack.distanceMeters * maxFrechetRatio)
+            .coerceIn(minFrechetAllowanceM, maxFrechetCapM)
+        val tsLat = targetPoints.first().latitude
+        val tsLon = targetPoints.first().longitude
+        val teLat = targetPoints.last().latitude
+        val teLon = targetPoints.last().longitude
+
+        val ids = ArrayList<Long>()
+        for (other in allTracks) {
+            if (other.id == targetTrack.id || other.isActive) continue
+            if (other.distanceMeters < 200.0) continue
+            val lengthRatio = other.distanceMeters / targetTrack.distanceMeters
+            if (lengthRatio !in 0.78..1.22) continue
+
+            val sLat = other.startLat
+            val sLon = other.startLon
+            val eLat = other.endLat
+            val eLon = other.endLon
+            if (sLat != null && sLon != null && eLat != null && eLon != null) {
+                val fwdEndpointErr = max(
+                    GeoMath.distanceMeters(tsLat, tsLon, sLat, sLon),
+                    GeoMath.distanceMeters(teLat, teLon, eLat, eLon)
+                )
+                val revEndpointErr = max(
+                    GeoMath.distanceMeters(tsLat, tsLon, eLat, eLon),
+                    GeoMath.distanceMeters(teLat, teLon, sLat, sLon)
+                )
+                if (min(fwdEndpointErr, revEndpointErr) > allowedFrechetM * 1.5) continue
+            }
+            ids.add(other.id)
+        }
+        return ids
+    }
+
+    /**
      * Finds all historical tracks whose trajectory geometry matches [targetTrack]/[targetPoints],
-     * ranks them by moving duration (PR = #1), and computes delta vs. Personal Record.
+     * ranks them by moving pace (PR = #1), and computes pace-normalized delta vs. Personal Record
+     * (always >= 0 for rank >= 2, and exact when distances match).
      */
     fun findMatchedRoutes(
         targetTrack: TrackEntity,
@@ -201,16 +249,37 @@ object RouteSimilarityEngine {
         if (candidates.size < 2) return null
 
         // Rank by fastest moving pace (highest avgSpeedMps, tie-break shortest duration)
+        fun effectiveSpeed(e: MatchedRouteEffort): Double =
+            if (e.avgSpeedMps.isFinite() && e.avgSpeedMps > 0.1f) {
+                e.avgSpeedMps.toDouble()
+            } else {
+                (e.distanceMeters / (e.durationMs / 1000.0)).coerceAtLeast(0.05)
+            }
+
         val rankedRaw = candidates.sortedWith(
-            compareByDescending<MatchedRouteEffort> {
-                if (it.avgSpeedMps > 0.1f) it.avgSpeedMps else (it.distanceMeters / (it.durationMs / 1000.0)).toFloat()
-            }.thenBy { it.durationMs }
+            compareByDescending<MatchedRouteEffort> { effectiveSpeed(it) }.thenBy { it.durationMs }
         )
-        val prDuration = rankedRaw.first().durationMs
+        val prEffort = rankedRaw.first()
+        val prSpeed = effectiveSpeed(prEffort)
+        val refDistanceM = targetTrack.distanceMeters.coerceAtLeast(1.0)
         val ranked = rankedRaw.mapIndexed { idx, effort ->
+            val deltaMs = if (idx == 0) {
+                0L
+            } else {
+                val distDiffRatio = abs(effort.distanceMeters - prEffort.distanceMeters) / prEffort.distanceMeters.coerceAtLeast(1.0)
+                if (distDiffRatio < 0.01 && effort.durationMs >= prEffort.durationMs) {
+                    effort.durationMs - prEffort.durationMs
+                } else {
+                    // Pace-normalized time delta over reference route length (always >= 0 for slower ranks)
+                    val effSpeed = effectiveSpeed(effort).coerceAtLeast(0.05)
+                    val prEquivSec = refDistanceM / prSpeed
+                    val effEquivSec = refDistanceM / effSpeed
+                    ((effEquivSec - prEquivSec) * 1000.0).toLong().coerceAtLeast(0L)
+                }
+            }
             effort.copy(
                 rank = idx + 1,
-                deltaFromPrMs = effort.durationMs - prDuration
+                deltaFromPrMs = deltaMs
             )
         }
         val self = ranked.first { it.trackId == targetTrack.id }

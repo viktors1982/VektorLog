@@ -121,14 +121,29 @@ fun LiveScreen(
     val latestParking by repo.latestParkingWaypointFlow.collectAsStateWithLifecycle(initialValue = null)
     val savedPlaces by repo.allPlacesFlow.collectAsStateWithLifecycle(initialValue = emptyList())
 
+    var hasLocationPerm by remember {
+        mutableStateOf(LocationTrackerService.hasLocationPermission(context))
+    }
+
+    val fallbackSolarLoc = remember(hasLocationPerm) {
+        if (hasLocationPerm) LocationTrackerService.getBestLastKnownLocation(context) else null
+    }
+    val solarLat = when {
+        telemetry.hasFix -> telemetry.latitude
+        fallbackSolarLoc != null -> fallbackSolarLoc.latitude
+        else -> 56.9496
+    }
+    val solarLon = when {
+        telemetry.hasFix -> telemetry.longitude
+        fallbackSolarLoc != null -> fallbackSolarLoc.longitude
+        else -> 24.1052
+    }
     val solarInfo = remember(
-        if (telemetry.hasFix) (telemetry.latitude * 10).toInt() else 569,
-        if (telemetry.hasFix) (telemetry.longitude * 10).toInt() else 241,
+        (solarLat * 10).toInt(),
+        (solarLon * 10).toInt(),
         telemetry.timestampMs / 60_000L
     ) {
-        val lat = if (telemetry.hasFix) telemetry.latitude else 56.9496
-        val lon = if (telemetry.hasFix) telemetry.longitude else 24.1052
-        SolarCalculator.compute(lat, lon)
+        SolarCalculator.compute(solarLat, solarLon)
     }
 
     val batteryForecast = remember(
@@ -151,10 +166,6 @@ fun LiveScreen(
     DisposableEffect(view, settings.keepScreenOnLive) {
         view.keepScreenOn = settings.keepScreenOnLive
         onDispose { view.keepScreenOn = false }
-    }
-
-    var hasLocationPerm by remember {
-        mutableStateOf(LocationTrackerService.hasLocationPermission(context))
     }
 
     // Re-check location permission when returning from Android System Settings
@@ -574,7 +585,7 @@ fun LiveScreen(
                         value = if (telemetry.gradeAdjustedSpeedMps > 0.25f) {
                             FormatUtils.formatPace(telemetry.gradeAdjustedSpeedMps, settings.unitSystem)
                         } else {
-                            "${telemetry.filteredOutliers}"
+                            "—"
                         },
                         accent = VektorColors.Violet,
                         modifier = Modifier.weight(1f)
@@ -770,17 +781,26 @@ fun LiveScreen(
                         }
                     }
                     val remMins = solarInfo.minutesUntilSunset
+                    val minsToRise = solarInfo.minutesUntilSunrise
                     Text(
                         text = when {
                             remMins != null && remMins > 0L -> stringResource(
                                 R.string.live_solar_remaining_fmt,
                                 FormatUtils.formatDurationCompact(remMins * 60_000L)
                             )
+                            minsToRise != null && minsToRise > 0L -> stringResource(
+                                R.string.live_solar_sunrise_in_fmt,
+                                FormatUtils.formatDurationCompact(minsToRise * 60_000L)
+                            )
                             solarInfo.isPolarDay -> "24h"
                             else -> stringResource(R.string.live_solar_after_sunset)
                         },
                         style = MaterialTheme.typography.labelMedium,
-                        color = if (remMins != null && remMins < 60L) VektorColors.Coral else VektorColors.Amber,
+                        color = when {
+                            remMins != null && remMins < 60L -> VektorColors.Coral
+                            minsToRise != null -> VektorColors.Sky
+                            else -> VektorColors.Amber
+                        },
                         fontWeight = FontWeight.Bold
                     )
                 }

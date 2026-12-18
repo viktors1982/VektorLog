@@ -1,9 +1,10 @@
 package com.vektorlog.gps.domain
 
 import java.time.Instant
-import java.time.LocalDate
+import java.time.LocalDateTime
+import java.time.LocalTime
 import java.time.ZoneId
-import java.time.ZonedDateTime
+import java.time.ZoneOffset
 import kotlin.math.PI
 import kotlin.math.acos
 import kotlin.math.asin
@@ -18,16 +19,20 @@ data class SolarDaylightInfo(
     val goldenHourStartEpochMs: Long?,
     val solarElevationDeg: Float,
     val isDaylight: Boolean,
-    val minutesUntilSunset: Long?,     // positive when sun is up and sunset is ahead
-    val minutesUntilCivilDusk: Long?,  // positive when civil dusk is ahead
+    val minutesUntilSunset: Long?,     // positive ONLY when sun is up (now in [sunrise, sunset))
+    val minutesUntilCivilDusk: Long?,  // positive ONLY when now in [sunrise, civilDusk)
     val isPolarDay: Boolean = false,
-    val isPolarNight: Boolean = false
+    val isPolarNight: Boolean = false,
+    val minutesUntilSunrise: Long? = null // positive when before sunrise (now < sunrise)
 )
 
 /**
  * 100% Offline Astronomical Solar & Daylight Safety Calculator (NOAA Solar Equations).
  * Gives hikers, cyclists, and runners exact Sunrise, Sunset, Golden Hour, Civil Twilight,
  * solar elevation angle, and remaining daylight minutes from pure WGS84 coordinates & date.
+ *
+ * All event timestamps are anchored strictly in UTC solar time for the local calendar date,
+ * eliminating ±1h DST transition errors and pre-dawn daylight countdown bugs.
  */
 object SolarCalculator {
 
@@ -45,27 +50,21 @@ object SolarCalculator {
             return SolarDaylightInfo(null, null, null, null, 0f, false, null, null)
         }
         val lat = latitude.coerceIn(-89.5, 89.5)
-        val lon = longitude.coerceIn(-180.0, 180.0)
+        val lon = GeoMath.normalizeLon(longitude)
 
-        val zdt = Instant.ofEpochMilli(nowEpochMs).atZone(zoneId)
-        val date = zdt.toLocalDate()
-        val dayOfYear = date.dayOfYear
-        val utcOffsetHours = zdt.offset.totalSeconds / 3600.0
-        val dayStartMs = date.atStartOfDay(zoneId).toInstant().toEpochMilli()
+        val nowInstant = Instant.ofEpochMilli(nowEpochMs)
+        val localZdt = nowInstant.atZone(zoneId)
+        val utcZdt = nowInstant.atZone(ZoneOffset.UTC)
+        val localDate = localZdt.toLocalDate()
+        val daysInYear = if (localDate.isLeapYear) 366.0 else 365.0
 
-        // Fractional year (radians) at solar noon
-        val gammaNoon = (2.0 * PI / 365.0) * (dayOfYear - 1)
-        val eqTimeMin = equationOfTimeMinutes(gammaNoon)
-        val declRad = solarDeclinationRad(gammaNoon)
-
-        // Instantaneous solar elevation right now
-        val localMinutes = zdt.hour * 60.0 + zdt.minute + zdt.second / 60.0
-        val gammaNow = (2.0 * PI / 365.0) * (dayOfYear - 1 + (zdt.hour - 12.0) / 24.0)
+        // Instantaneous solar elevation using exact UTC hour
+        val utcDaysInYear = if (utcZdt.toLocalDate().isLeapYear) 366.0 else 365.0
+        val utcMinutes = utcZdt.hour * 60.0 + utcZdt.minute + utcZdt.second / 60.0
+        val gammaNow = (2.0 * PI / utcDaysInYear) * (utcZdt.dayOfYear - 1 + (utcZdt.hour - 12.0) / 24.0)
         val eqNow = equationOfTimeMinutes(gammaNow)
         val declNow = solarDeclinationRad(gammaNow)
-        val trueSolarMin = (localMinutes + eqNow + 4.0 * lon - 60.0 * utcOffsetHours).let {
-            ((it % 1440.0) + 1440.0) % 1440.0
-        }
+        val trueSolarMin = ((utcMinutes + eqNow + 4.0 * lon) % 1440.0 + 1440.0) % 1440.0
         val hourAngleDeg = trueSolarMin / 4.0 - 180.0
         val latRad = Math.toRadians(lat)
         val haRad = Math.toRadians(hourAngleDeg)
@@ -73,12 +72,15 @@ object SolarCalculator {
             .coerceIn(-1.0, 1.0)
         val solarElevDeg = Math.toDegrees(asin(sinElev)).toFloat()
 
-        // Sunrise / Sunset / Twilight hour angles
-        val solarNoonMin = 720.0 - 4.0 * lon - eqTimeMin + utcOffsetHours * 60.0
+        // Solar noon in UTC minutes for the local calendar date (DST-immune!)
+        // Fractional year at approximate local solar noon (UTC hour = 12 - lon/15)
+        val approxNoonUtcHour = 12.0 - lon / 15.0
+        val gammaNoon = (2.0 * PI / daysInYear) * (localDate.dayOfYear - 1 + (approxNoonUtcHour - 12.0) / 24.0)
+        val eqTimeMin = equationOfTimeMinutes(gammaNoon)
+        val declRad = solarDeclinationRad(gammaNoon)
         val cosHaSunrise = cosHourAngle(latRad, declRad, SUNRISE_ZENITH_DEG)
 
         if (cosHaSunrise < -1.0) {
-            // Midnight Sun (Polar Day)
             return SolarDaylightInfo(
                 sunriseEpochMs = null,
                 sunsetEpochMs = null,
@@ -92,7 +94,6 @@ object SolarCalculator {
             )
         }
         if (cosHaSunrise > 1.0) {
-            // Polar Night
             return SolarDaylightInfo(
                 sunriseEpochMs = null,
                 sunsetEpochMs = null,
@@ -106,31 +107,45 @@ object SolarCalculator {
             )
         }
 
-        val haSunriseDeg = Math.toDegrees(acos(cosHaSunrise))
-        val sunriseMin = solarNoonMin - haSunriseDeg * 4.0
-        val sunsetMin = solarNoonMin + haSunriseDeg * 4.0
+        // Anchor UTC midnight of the local calendar date: immune to DST spring/fall 1-hour shifts
+        val utcMidnightForLocalDateMs = LocalDateTime.of(localDate, LocalTime.MIDNIGHT)
+            .toInstant(ZoneOffset.UTC)
+            .toEpochMilli()
+        val solarNoonUtcMin = 720.0 - 4.0 * lon - eqTimeMin
 
-        val sunriseMs = dayStartMs + (sunriseMin * 60_000.0).toLong()
-        val sunsetMs = dayStartMs + (sunsetMin * 60_000.0).toLong()
+        val haSunriseDeg = Math.toDegrees(acos(cosHaSunrise))
+        val sunriseUtcMin = solarNoonUtcMin - haSunriseDeg * 4.0
+        val sunsetUtcMin = solarNoonUtcMin + haSunriseDeg * 4.0
+
+        val sunriseMs = utcMidnightForLocalDateMs + (sunriseUtcMin * 60_000.0).toLong()
+        val sunsetMs = utcMidnightForLocalDateMs + (sunsetUtcMin * 60_000.0).toLong()
 
         val cosHaDusk = cosHourAngle(latRad, declRad, CIVIL_TWILIGHT_ZENITH_DEG)
         val duskMs = if (cosHaDusk in -1.0..1.0) {
-            val duskMin = solarNoonMin + Math.toDegrees(acos(cosHaDusk)) * 4.0
-            dayStartMs + (duskMin * 60_000.0).toLong()
+            val duskUtcMin = solarNoonUtcMin + Math.toDegrees(acos(cosHaDusk)) * 4.0
+            utcMidnightForLocalDateMs + (duskUtcMin * 60_000.0).toLong()
         } else {
             null
         }
 
         val cosHaGolden = cosHourAngle(latRad, declRad, GOLDEN_HOUR_ZENITH_DEG)
         val goldenMs = if (cosHaGolden in -1.0..1.0) {
-            val goldenMin = solarNoonMin + Math.toDegrees(acos(cosHaGolden)) * 4.0
-            dayStartMs + (goldenMin * 60_000.0).toLong()
+            val goldenUtcMin = solarNoonUtcMin + Math.toDegrees(acos(cosHaGolden)) * 4.0
+            utcMidnightForLocalDateMs + (goldenUtcMin * 60_000.0).toLong()
         } else {
             null
         }
 
-        val minsToSunset = if (sunsetMs > nowEpochMs) (sunsetMs - nowEpochMs) / 60_000L else null
-        val minsToDusk = if (duskMs != null && duskMs > nowEpochMs) (duskMs - nowEpochMs) / 60_000L else null
+        // Remaining daylight countdowns ONLY apply once the sun has actually risen!
+        val isBeforeSunrise = nowEpochMs < sunriseMs
+        val isSunUp = nowEpochMs in sunriseMs until sunsetMs
+        val minsToSunset = if (isSunUp) ((sunsetMs - nowEpochMs) / 60_000L).coerceAtLeast(1L) else null
+        val minsToDusk = if (!isBeforeSunrise && duskMs != null && nowEpochMs < duskMs) {
+            ((duskMs - nowEpochMs) / 60_000L).coerceAtLeast(1L)
+        } else {
+            null
+        }
+        val minsToSunrise = if (isBeforeSunrise) ((sunriseMs - nowEpochMs) / 60_000L).coerceAtLeast(1L) else null
 
         return SolarDaylightInfo(
             sunriseEpochMs = sunriseMs,
@@ -138,9 +153,10 @@ object SolarCalculator {
             civilDuskEpochMs = duskMs,
             goldenHourStartEpochMs = goldenMs,
             solarElevationDeg = solarElevDeg,
-            isDaylight = solarElevDeg > -0.833f,
+            isDaylight = isSunUp || solarElevDeg > -0.833f,
             minutesUntilSunset = minsToSunset,
-            minutesUntilCivilDusk = minsToDusk
+            minutesUntilCivilDusk = minsToDusk,
+            minutesUntilSunrise = minsToSunrise
         )
     }
 
