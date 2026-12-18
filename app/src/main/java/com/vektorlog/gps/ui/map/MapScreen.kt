@@ -27,6 +27,7 @@ import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -51,6 +52,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
@@ -89,6 +91,20 @@ fun MapScreen(
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
+    val density = LocalDensity.current.density
+    val tileBasePx = remember(density) { GeoMath.mapTileBasePx(density) }
+    val overlayChipColors = FilterChipDefaults.filterChipColors(
+        containerColor = Color(0xDD060D14),
+        labelColor = Color(0xFFE6F1FA),
+        selectedContainerColor = Color(0xEE0D4A38),
+        selectedLabelColor = Color.White
+    )
+    val overlayChipBorder = FilterChipDefaults.filterChipBorder(
+        enabled = true,
+        selected = false,
+        borderColor = Color(0x8050708A),
+        selectedBorderColor = VektorColors.Emerald
+    )
     val scope = rememberCoroutineScope()
     val repo = container.trackingRepository
     val settings by container.settingsRepository.settingsFlow.collectAsStateWithLifecycle(VektorLogSettings())
@@ -141,6 +157,12 @@ fun MapScreen(
                 val last = allPointCoords.last()
                 viewport = viewport.copy(centerLat = last.latitude, centerLon = last.longitude, zoom = 13.5)
                 initializedCenter = true
+            } else {
+                val lastKnown = com.vektorlog.gps.service.LocationTrackerService.getBestLastKnownLocation(context)
+                if (lastKnown != null) {
+                    viewport = viewport.copy(centerLat = lastKnown.latitude, centerLon = lastKnown.longitude, zoom = 14.5)
+                    initializedCenter = true
+                }
             }
         }
     }
@@ -275,21 +297,29 @@ fun MapScreen(
                 FilterChip(
                     selected = overlayMode == MapOverlayMode.TRACKS,
                     onClick = { overlayMode = MapOverlayMode.TRACKS },
+                    colors = overlayChipColors,
+                    border = overlayChipBorder,
                     label = { Text(stringResource(R.string.map_layer_tracks), fontSize = 12.sp) }
                 )
                 FilterChip(
                     selected = overlayMode == MapOverlayMode.HEATMAP,
                     onClick = { overlayMode = MapOverlayMode.HEATMAP },
+                    colors = overlayChipColors,
+                    border = overlayChipBorder,
                     label = { Text(stringResource(R.string.map_layer_heatmap), fontSize = 12.sp) }
                 )
                 FilterChip(
                     selected = overlayMode == MapOverlayMode.FOG_OF_WAR,
                     onClick = { overlayMode = MapOverlayMode.FOG_OF_WAR },
+                    colors = overlayChipColors,
+                    border = overlayChipBorder,
                     label = { Text(stringResource(R.string.map_layer_fog), fontSize = 12.sp) }
                 )
                 FilterChip(
                     selected = overlayMode == MapOverlayMode.EXPLORER_TILES,
                     onClick = { overlayMode = MapOverlayMode.EXPLORER_TILES },
+                    colors = overlayChipColors,
+                    border = overlayChipBorder,
                     label = { Text(stringResource(R.string.map_layer_explorer_tiles), fontSize = 12.sp) }
                 )
                 if (playbackPoints.size >= 2) {
@@ -299,6 +329,8 @@ fun MapScreen(
                             showPlaybackBar = !showPlaybackBar
                             if (!showPlaybackBar) playbackPlaying = false
                         },
+                        colors = overlayChipColors,
+                        border = overlayChipBorder,
                         label = { Text(stringResource(R.string.map_playback_title), fontSize = 12.sp) }
                     )
                 }
@@ -328,6 +360,8 @@ fun MapScreen(
                                 container.settingsRepository.setMapStyleMode(style)
                             }
                         },
+                        colors = overlayChipColors,
+                        border = overlayChipBorder,
                         label = { Text(label, fontSize = 11.sp) }
                     )
                 }
@@ -344,6 +378,8 @@ fun MapScreen(
                         FilterChip(
                             selected = settings.trackColorMode == mode,
                             onClick = { scope.launch { container.settingsRepository.setTrackColorMode(mode) } },
+                            colors = overlayChipColors,
+                            border = overlayChipBorder,
                             label = { Text(stringResource(mode.labelRes()), fontSize = 10.sp) }
                         )
                     }
@@ -402,7 +438,12 @@ fun MapScreen(
             SmallFloatingActionButton(
                 onClick = {
                     if (telemetry.hasFix) {
-                        viewport = viewport.copy(centerLat = telemetry.latitude, centerLon = telemetry.longitude, zoom = 16.0)
+                        viewport = viewport.copy(centerLat = telemetry.latitude, centerLon = telemetry.longitude, zoom = 15.5)
+                    } else {
+                        val last = com.vektorlog.gps.service.LocationTrackerService.getBestLastKnownLocation(context)
+                        if (last != null) {
+                            viewport = viewport.copy(centerLat = last.latitude, centerLon = last.longitude, zoom = 15.5)
+                        }
                     }
                 },
                 containerColor = Color(0xDD0A141E),
@@ -425,7 +466,8 @@ fun MapScreen(
                             viewportHeightPx = mapSizePx.height.takeIf { it > 0 }?.toDouble() ?: 1080.0,
                             paddingFraction = 0.78,
                             minZoom = 2.0,
-                            maxZoom = 17.0
+                            maxZoom = 17.0,
+                            tileSizePx = tileBasePx
                         )
                         viewport = MapViewportState(fitted.centerLat, fitted.centerLon, fitted.zoom)
                     }

@@ -70,6 +70,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
@@ -150,6 +151,8 @@ fun TrackDetailScreen(
     onOpenTrack: (Long) -> Unit = {}
 ) {
     val context = LocalContext.current
+    val density = LocalDensity.current.density
+    val tileBasePx = remember(density) { GeoMath.mapTileBasePx(density) }
     val scope = rememberCoroutineScope()
     val snackbarHostState = remember { SnackbarHostState() }
     val repo = container.trackingRepository
@@ -325,7 +328,8 @@ fun TrackDetailScreen(
                     viewportHeightPx = mapSizePx.height.toDouble(),
                     paddingFraction = 0.78,
                     minZoom = 2.0,
-                    maxZoom = 17.5
+                    maxZoom = 17.5,
+                    tileSizePx = tileBasePx
                 )
                 viewport = MapViewportState(fitted.centerLat, fitted.centerLon, fitted.zoom)
                 fittedForTrack = true

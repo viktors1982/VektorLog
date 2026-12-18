@@ -210,8 +210,18 @@ object GeoMath {
     }
 
     /**
+     * Computes mobile hi-DPI base tile size in physical pixels so 256px slippy tiles remain
+     * crisp and readable on high-density displays (e.g. 512px on 3x screens) while reducing
+     * simultaneous tile requests per viewport.
+     */
+    fun mapTileBasePx(density: Float): Double {
+        if (!density.isFinite() || density <= 0f) return 256.0
+        return 256.0 * (density.toDouble().coerceIn(1.0, 3.5) / 1.5).coerceAtLeast(1.0)
+    }
+
+    /**
      * Computes the Web-Mercator center and zoom level to fit [bounds] cleanly inside a canvas
-     * of [viewportWidthPx] x [viewportHeightPx] (matching `worldPx = 256 * 2^zoom`).
+     * of [viewportWidthPx] x [viewportHeightPx] (matching `worldPx = tileSizePx * 2^zoom`).
      * Uses normalized Web-Mercator spans so tall tracks at high latitudes (e.g. Latvia ~57°N)
      * are never vertically clipped.
      */
@@ -222,7 +232,8 @@ object GeoMath {
         paddingFraction: Double = 0.78,
         minZoom: Double = 2.0,
         maxZoom: Double = 17.5,
-        minNormalizedSpan: Double = 2e-5
+        minNormalizedSpan: Double = 2e-5,
+        tileSizePx: Double = 256.0
     ): FittedViewport {
         val safeMinLat = if (bounds.minLat.isFinite()) bounds.minLat else 0.0
         val safeMaxLat = if (bounds.maxLat.isFinite()) bounds.maxLat else safeMinLat
@@ -249,8 +260,9 @@ object GeoMath {
 
         val loZoom = if (minZoom.isFinite()) minZoom else 2.0
         val hiZoom = max(loZoom, if (maxZoom.isFinite()) maxZoom else 17.5)
-        val zoomX = ln(usableW / (256.0 * spanX)) / ln(2.0)
-        val zoomY = ln(usableH / (256.0 * spanY)) / ln(2.0)
+        val safeTilePx = if (tileSizePx.isFinite() && tileSizePx > 0.0) tileSizePx else 256.0
+        val zoomX = ln(usableW / (safeTilePx * spanX)) / ln(2.0)
+        val zoomY = ln(usableH / (safeTilePx * spanY)) / ln(2.0)
         val zoom = min(zoomX, zoomY).coerceIn(loZoom, hiZoom)
 
         val center = normalizedToLatLon(

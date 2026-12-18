@@ -1,7 +1,10 @@
 package com.vektorlog.gps.domain
 
 import com.vektorlog.gps.data.model.CoordinateFormat
+import com.vektorlog.gps.data.model.MapStyleMode
+import com.vektorlog.gps.service.MapTileCacheManager
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -137,5 +140,37 @@ class GeoMathTest {
 
         val nanBounds = GeoMath.fitBoundsViewport(GeoBounds(Double.NaN, Double.NaN, Double.NaN, Double.NaN))
         assertTrue(nanBounds.zoom.isFinite() && nanBounds.centerLat.isFinite() && nanBounds.centerLon.isFinite())
+    }
+
+    @Test
+    fun hiDpiTileSizingAndZeroApiKeyTileUrls_workCleanly() {
+        assertEquals(256.0, GeoMath.mapTileBasePx(1.0f), 1e-6)
+        assertEquals(256.0, GeoMath.mapTileBasePx(1.5f), 1e-6)
+        assertEquals(512.0, GeoMath.mapTileBasePx(3.0f), 1e-6)
+        assertEquals(256.0, GeoMath.mapTileBasePx(Float.NaN), 1e-6)
+
+        val bounds = GeoBounds(56.90, 57.00, 24.05, 24.15)
+        val fit256 = GeoMath.fitBoundsViewport(bounds, 1080.0, 1920.0, tileSizePx = 256.0)
+        val fit512 = GeoMath.fitBoundsViewport(bounds, 1080.0, 1920.0, tileSizePx = 512.0)
+        assertEquals(fit256.zoom - 1.0, fit512.zoom, 1e-6)
+
+        // CARTO_DARK must reuse zero-API-key OpenStreetMap tiles (never Carto's API-key-walled endpoint)
+        assertEquals(MapStyleMode.OSM_STANDARD, MapTileCacheManager.storageStyleFor(MapStyleMode.CARTO_DARK))
+        val darkUrl = MapTileCacheManager.resolveTileUrl(MapStyleMode.CARTO_DARK, 13, 4644, 2506)
+        assertNotNull(darkUrl)
+        assertTrue(darkUrl!!.startsWith("https://tile.openstreetmap.org/13/4644/2506.png"))
+        assertFalse(darkUrl.contains("cartocdn"))
+
+        // OpenTopoMap rotates a/b/c subdomains and caps reliable zoom at Z17
+        assertEquals(17, MapTileCacheManager.maxZoomFor(MapStyleMode.OPEN_TOPO))
+        val topoUrls = (0..2).mapNotNull { dx ->
+            MapTileCacheManager.resolveTileUrl(MapStyleMode.OPEN_TOPO, 16, 37152 + dx, 20048)
+        }
+        assertEquals(3, topoUrls.size)
+        assertTrue(topoUrls.any { it.contains("://a.tile.opentopomap.org/") })
+        assertTrue(topoUrls.any { it.contains("://b.tile.opentopomap.org/") })
+        assertTrue(topoUrls.any { it.contains("://c.tile.opentopomap.org/") })
+        assertNull(MapTileCacheManager.resolveTileUrl(MapStyleMode.OPEN_TOPO, 18, 100, 100))
+        assertNull(MapTileCacheManager.resolveTileUrl(MapStyleMode.OFFLINE_TACTICAL, 13, 4644, 2506))
     }
 }
