@@ -703,4 +703,453 @@ class BoostReviewRegressionTest {
         assertEquals("Perpendicular projection must remain exact at 520m", 520.0, lateral!!.progressDistanceM, 1.5)
         assertEquals("Lateral distance must remain exact at 20m", 20.0, lateral.offRouteDistanceM, 1.0)
     }
+
+    @Test
+    fun ghostRouteEngine_parallelOffRouteDetourWideAvenueShortCircuitNoisyGpxAndElevationInterpolation() {
+        val lat0 = 56.95
+        val lon0 = 24.10
+        val degPerMLat = 1.0 / 111_132.92
+        val degPerMLon = 1.0 / (111_319.49 * cos(Math.toRadians(lat0)))
+        val t0 = 1_700_000_000_000L
+
+        fun pt(trackId: Long, eastM: Double, northM: Double, tsMs: Long, altM: Double = 10.0) = TrackPointEntity(
+            trackId = trackId,
+            timestampMs = tsMs,
+            latitude = lat0 + northM * degPerMLat,
+            longitude = lon0 + eastM * degPerMLon,
+            altitudeM = altM
+        )
+
+        fun buildAvenueOutAndBack(trackId: Long, halfLenM: Double, stepM: Double, sepM: Double): List<TrackPointEntity> {
+            val pts = mutableListOf<TrackPointEntity>()
+            val steps = (halfLenM / stepM).toInt()
+            for (i in 0..steps) {
+                val n = i * stepM
+                pts.add(pt(trackId, 0.0, n, t0 + (n * 200.0).toLong(), 10.0 + n * 0.02))
+            }
+            for (i in 0..steps) {
+                val n = halfLenM - i * stepM
+                val cum = halfLenM + sepM + i * stepM
+                pts.add(pt(trackId, sepM, n, t0 + (cum * 200.0).toLong(), 10.0 + n * 0.02))
+            }
+            return pts
+        }
+
+        // 1) Long off-route parallel detour (400m -> 800m at east=40m > 35m threshold, outside 350m local window):
+        // Return leg at 1200m is 3m closer (37m vs 40m), yet continuity-scored global off-route fallback must
+        // keep progress locked onto outbound (~800m) instead of flipping onto return (~1200m).
+        val ob3 = buildAvenueOutAndBack(trackId = 50L, halfLenM = 1000.0, stepM = 50.0, sepM = 3.0)
+        val longParallelDetour = GhostRouteEngine.evaluate(
+            ghostTrackId = 50L,
+            ghostTrackName = "OB 3m",
+            referencePoints = ob3,
+            currentLat = lat0 + 800.0 * degPerMLat,
+            currentLon = lon0 + 40.0 * degPerMLon,
+            currentElapsedMs = 160_000L,
+            offRouteThresholdM = 35.0,
+            previousProgressDistM = 400.0
+        )
+        assertNotNull(longParallelDetour)
+        assertTrue(longParallelDetour!!.isOffRoute)
+        assertEquals(
+            "Long off-route parallel detour must remain locked on outbound (~800m), not flip to return (~1200m)",
+            800.0,
+            longParallelDetour.progressDistanceM,
+            15.0
+        )
+
+        // 2) Wide 15m avenue out-and-back with crossing: user runs outbound on opposite sidewalk (east=14m,
+        // only 1m from return leg and 14m from outbound leg!). With movementBearingDeg = 0f, must stay locked
+        // on outbound ALL the way to turnaround; without bearing must still stay locked past 980m (not 40m early).
+        val ob15 = buildAvenueOutAndBack(trackId = 51L, halfLenM = 1000.0, stepM = 50.0, sepM = 15.0)
+        var prevWithBrg = 0.0
+        for (y in 5..1000 step 5) {
+            val st = GhostRouteEngine.evaluate(
+                ghostTrackId = 51L,
+                ghostTrackName = "Avenue 15m",
+                referencePoints = ob15,
+                currentLat = lat0 + y * degPerMLat,
+                currentLon = lon0 + 14.0 * degPerMLon,
+                currentElapsedMs = y * 200L,
+                offRouteThresholdM = 35.0,
+                previousProgressDistM = prevWithBrg,
+                movementBearingDeg = 0f
+            )!!
+            assertFalse(st.isOffRoute)
+            assertTrue(
+                "With heading=0°, outbound at y=${y}m must not jump onto return leg (got ${st.progressDistanceM})",
+                st.progressDistanceM <= 1015.0
+            )
+            prevWithBrg = st.progressDistanceM
+        }
+        var prevNoBrg = 0.0
+        for (y in 5..985 step 5) {
+            val st = GhostRouteEngine.evaluate(
+                ghostTrackId = 51L,
+                ghostTrackName = "Avenue 15m",
+                referencePoints = ob15,
+                currentLat = lat0 + y * degPerMLat,
+                currentLon = lon0 + 14.0 * degPerMLon,
+                currentElapsedMs = y * 200L,
+                offRouteThresholdM = 35.0,
+                previousProgressDistM = prevNoBrg
+            )!!
+            assertTrue(
+                "Without bearing, outbound at y=${y}m must stay locked on outbound (got ${st.progressDistanceM})",
+                st.progressDistanceM <= 1015.0
+            )
+            prevNoBrg = st.progressDistanceM
+        }
+        // And after turnaround heading South (180°) even on outbound curb (east=1m), locks onto return leg!
+        val afterTurn = GhostRouteEngine.evaluate(
+            ghostTrackId = 51L,
+            ghostTrackName = "Avenue 15m",
+            referencePoints = ob15,
+            currentLat = lat0 + 980.0 * degPerMLat,
+            currentLon = lon0 + 1.0 * degPerMLon,
+            currentElapsedMs = 207_000L,
+            offRouteThresholdM = 35.0,
+            previousProgressDistM = 1005.0,
+            movementBearingDeg = 180f
+        )!!
+        assertTrue("After turnaround heading South must lock onto return leg (>1020m), got ${afterTurn.progressDistanceM}", afterTurn.progressDistanceM > 1020.0)
+
+        // 3) Wide 30m separation with large legal offRouteThresholdM = 100m (SettingsScreen supports 15..150m)
+        val ob30 = buildAvenueOutAndBack(trackId = 52L, halfLenM = 1000.0, stepM = 50.0, sepM = 30.0)
+        var prev30 = 0.0
+        for (y in 10..1000 step 10) {
+            val st = GhostRouteEngine.evaluate(
+                ghostTrackId = 52L,
+                ghostTrackName = "Boulevard 30m",
+                referencePoints = ob30,
+                currentLat = lat0 + y * degPerMLat,
+                currentLon = lon0 + 29.0 * degPerMLon,
+                currentElapsedMs = y * 200L,
+                offRouteThresholdM = 100.0,
+                previousProgressDistM = prev30,
+                movementBearingDeg = 0f
+            )!!
+            assertTrue("30m boulevard at y=${y}m must stay on outbound (got ${st.progressDistanceM})", st.progressDistanceM <= 1030.0)
+            prev30 = st.progressDistanceM
+        }
+
+        // 4) 3-lap overlapping 200m circuit (50m x 50m) with 32m GPS drift on Lap 2:
+        // User on Lap 1 (prev=20m) at (31m E, 25m N) must stay on Lap 1 (~25m), NOT jump to Lap 2 (~225m).
+        fun rectLap(ox: Double) = listOf(ox to 0.0, ox to 50.0, ox + 50.0 to 50.0, ox + 50.0 to 0.0)
+        val lapCoords = rectLap(0.0) + rectLap(32.0) + rectLap(0.0) + listOf(0.0 to 0.0)
+        val laps3 = lapCoords.mapIndexed { idx, (e, n) -> pt(53L, e, n, t0 + idx * 10_000L) }
+        val lap1 = GhostRouteEngine.evaluate(
+            ghostTrackId = 53L,
+            ghostTrackName = "3-Lap 200m",
+            referencePoints = laps3,
+            currentLat = lat0 + 25.0 * degPerMLat,
+            currentLon = lon0 + 31.0 * degPerMLon,
+            currentElapsedMs = 5_000L,
+            offRouteThresholdM = 50.0,
+            previousProgressDistM = 20.0
+        )!!
+        assertTrue("3-lap circuit must stay locked on Lap 1 (<60m), got ${lap1.progressDistanceM}", lap1.progressDistanceM < 60.0)
+
+        // 5) Noisy real-world GPX straight line (10m spacing, ±3m East-West zigzags):
+        // Pass-clustering must merge same-leg GPS ripples so continuity does NOT pull projection backward!
+        val noisyLine = (0..59).map { i ->
+            val wobble = if (i % 2 == 0) -3.0 else 3.0
+            pt(54L, wobble, i * 10.0, t0 + i * 2_000L)
+        }
+        val noisyGlobal = GhostRouteEngine.evaluate(
+            ghostTrackId = 54L,
+            ghostTrackName = "Noisy Straight",
+            referencePoints = noisyLine,
+            currentLat = lat0 + 200.0 * degPerMLat,
+            currentLon = lon0 + 30.0 * degPerMLon,
+            currentElapsedMs = 40_000L,
+            offRouteThresholdM = 35.0,
+            previousProgressDistM = null
+        )!!
+        val noisyCont = GhostRouteEngine.evaluate(
+            ghostTrackId = 54L,
+            ghostTrackName = "Noisy Straight",
+            referencePoints = noisyLine,
+            currentLat = lat0 + 200.0 * degPerMLat,
+            currentLon = lon0 + 30.0 * degPerMLon,
+            currentElapsedMs = 40_000L,
+            offRouteThresholdM = 35.0,
+            previousProgressDistM = 150.0
+        )!!
+        assertEquals(
+            "Noisy GPX continuity must match exact nearest projection without backward ripple pull",
+            noisyGlobal.progressDistanceM,
+            noisyCont.progressDistanceM,
+            2.0
+        )
+
+        // 6) Walking backward 30m near turnaround on outbound leg (960 -> 930m, no bearing): stays outbound
+        val walkBack = GhostRouteEngine.evaluate(
+            ghostTrackId = 50L,
+            ghostTrackName = "OB 3m",
+            referencePoints = ob3,
+            currentLat = lat0 + 930.0 * degPerMLat,
+            currentLon = lon0 + 2.5 * degPerMLon,
+            currentElapsedMs = 195_000L,
+            offRouteThresholdM = 35.0,
+            previousProgressDistM = 960.0
+        )!!
+        assertEquals("Walking 30m backward near turnaround must stay on outbound (~930m)", 930.0, walkBack.progressDistanceM, 10.0)
+
+        // 7) Mid-run attach with previousProgressDistM = null + movementBearingDeg disambiguates outbound vs return
+        val attachOut = GhostRouteEngine.evaluate(
+            ghostTrackId = 50L,
+            ghostTrackName = "OB 3m",
+            referencePoints = ob3,
+            currentLat = lat0 + 500.0 * degPerMLat,
+            currentLon = lon0 + 2.5 * degPerMLon,
+            currentElapsedMs = 100_000L,
+            offRouteThresholdM = 35.0,
+            previousProgressDistM = null,
+            movementBearingDeg = 0f
+        )!!
+        val attachRet = GhostRouteEngine.evaluate(
+            ghostTrackId = 50L,
+            ghostTrackName = "OB 3m",
+            referencePoints = ob3,
+            currentLat = lat0 + 500.0 * degPerMLat,
+            currentLon = lon0 + 0.5 * degPerMLon,
+            currentElapsedMs = 300_000L,
+            offRouteThresholdM = 35.0,
+            previousProgressDistM = null,
+            movementBearingDeg = 180f
+        )!!
+        assertEquals("Mid-run attach heading North must lock outbound (~500m)", 500.0, attachOut.progressDistanceM, 10.0)
+        assertEquals("Mid-run attach heading South must lock return (~1500m)", 1500.0, attachRet.progressDistanceM, 10.0)
+
+        // 8) Interpolated remainingElevationGainM at finish & midpoint + short/zero-length track distances
+        val uphill = listOf(
+            pt(55L, 0.0, 0.0, t0, altM = 0.0),
+            pt(55L, 0.0, 500.0, t0 + 100_000L, altM = 50.0),
+            pt(55L, 0.0, 1000.0, t0 + 200_000L, altM = 100.0)
+        )
+        val atFinish = GhostRouteEngine.evaluate(
+            ghostTrackId = 55L,
+            ghostTrackName = "Uphill 1K",
+            referencePoints = uphill,
+            currentLat = lat0 + 1000.0 * degPerMLat,
+            currentLon = lon0,
+            currentElapsedMs = 200_000L
+        )!!
+        assertEquals("At 100% finish remainingElevationGainM must be 0m", 0.0, atFinish.remainingElevationGainM, 0.1)
+        assertEquals("At 100% finish remainingDistanceM must be 0m", 0.0, atFinish.remainingDistanceM, 0.5)
+        assertEquals(1.0f, atFinish.progressFraction, 0.001f)
+
+        val atQuarter = GhostRouteEngine.evaluate(
+            ghostTrackId = 55L,
+            ghostTrackName = "Uphill 1K",
+            referencePoints = uphill,
+            currentLat = lat0 + 250.0 * degPerMLat,
+            currentLon = lon0,
+            currentElapsedMs = 50_000L
+        )!!
+        assertEquals("At 25% of 100m climb remainingElevationGainM should be ~75m", 75.0, atQuarter.remainingElevationGainM, 1.0)
+
+        val zeroLenTrack = listOf(pt(56L, 0.0, 0.0, t0), pt(56L, 0.0, 0.0, t0 + 1_000L))
+        val zeroStatus = GhostRouteEngine.evaluate(56L, "Zero", zeroLenTrack, lat0, lon0, 1_000L)!!
+        assertEquals("Zero-length track must have 0m remainingDistanceM", 0.0, zeroStatus.remainingDistanceM, 1e-6)
+        assertEquals(0f, zeroStatus.progressFraction, 1e-6f)
+
+        val subMeterTrack = listOf(pt(57L, 0.0, 0.0, t0), pt(57L, 0.0, 0.5, t0 + 1_000L))
+        val subMeterFinish = GhostRouteEngine.evaluate(57L, "SubMeter", subMeterTrack, lat0 + 0.5 * degPerMLat, lon0, 1_000L)!!
+        assertEquals("Sub-meter track at finish must have 0m remainingDistanceM", 0.0, subMeterFinish.remainingDistanceM, 0.05)
+        assertEquals("Sub-meter track at finish must report 100% progress", 1.0f, subMeterFinish.progressFraction, 0.01f)
+    }
+
+    @Test
+    fun ghostRouteSessionTracker_lifecycleSeedingBearingUturnFreezeSwapAndReset() {
+        val lat0 = 56.95
+        val lon0 = 24.10
+        val degPerMLat = 1.0 / 111_132.92
+        val degPerMLon = 1.0 / (111_319.49 * cos(Math.toRadians(lat0)))
+        val t0 = 1_700_000_000_000L
+
+        fun pt(trackId: Long, eastM: Double, northM: Double, tsMs: Long) = TrackPointEntity(
+            trackId = trackId,
+            timestampMs = tsMs,
+            latitude = lat0 + northM * degPerMLat,
+            longitude = lon0 + eastM * degPerMLon
+        )
+
+        // 15m wide avenue out-and-back (outbound 0..1000m at east=0, crossing to east=15, return 1000..0 at east=15)
+        val avenueGhost = mutableListOf<TrackPointEntity>().apply {
+            for (i in 0..20) add(pt(70L, 0.0, i * 50.0, t0 + i * 10_000L))
+            for (i in 0..20) add(pt(70L, 15.0, 1000.0 - i * 50.0, t0 + (21 + i) * 10_000L))
+        }
+
+        val tracker = GhostRouteSessionTracker(offRouteAlertCooldownMs = 45_000L)
+        var nowMs = t0
+        var trackDistM = 0.0
+
+        // 1) New track start at (0, 0): seeds 0.0m so it locks to outbound start (~0m), not finish (~2015m)
+        val first = tracker.evaluateFix(
+            ghostTrackId = 70L,
+            ghostTrackName = "Avenue",
+            ghostPoints = avenueGhost,
+            currentLat = lat0,
+            currentLon = lon0 + 14.0 * degPerMLon, // physically 1m from FINISH, 14m from START!
+            timestampMs = nowMs,
+            elapsedMs = 1_000L,
+            trackDistanceM = trackDistM,
+            offRouteThresholdM = 35.0,
+            offRouteAlertEnabled = true
+        )
+        assertNotNull(first.status)
+        assertFalse(first.shouldTriggerOffRouteAlert)
+        assertEquals("New track near start must seed 0m and lock outbound start, not finish", 0.0, first.status!!.progressDistanceM, 15.0)
+
+        // 2) Full outbound traversal on opposite sidewalk (east=14m) in 5m steps -> stays locked on outbound all the way!
+        for (y in 5..1000 step 5) {
+            nowMs += 1_000L
+            trackDistM += 5.0
+            val res = tracker.evaluateFix(
+                ghostTrackId = 70L,
+                ghostTrackName = "Avenue",
+                ghostPoints = avenueGhost,
+                currentLat = lat0 + y * degPerMLat,
+                currentLon = lon0 + 14.0 * degPerMLon,
+                timestampMs = nowMs,
+                elapsedMs = nowMs - t0,
+                trackDistanceM = trackDistM,
+                offRouteThresholdM = 35.0,
+                offRouteAlertEnabled = true
+            )
+            assertNotNull(res.status)
+            assertFalse(res.status!!.isOffRoute)
+            assertTrue(
+                "Session tracker outbound at y=${y}m must not jump early (got ${res.status!!.progressDistanceM})",
+                res.status!!.progressDistanceM <= 1015.0
+            )
+        }
+
+        // 3) U-turn and return leg on outbound sidewalk (east=1m): straightness guard drops North heading at apex
+        // and locks onto Southbound return leg all the way back to finish (~2015m)!
+        for (y in 995 downTo 0 step 5) {
+            nowMs += 1_000L
+            trackDistM += 5.0
+            val res = tracker.evaluateFix(
+                ghostTrackId = 70L,
+                ghostTrackName = "Avenue",
+                ghostPoints = avenueGhost,
+                currentLat = lat0 + y * degPerMLat,
+                currentLon = lon0 + 1.0 * degPerMLon,
+                timestampMs = nowMs,
+                elapsedMs = nowMs - t0,
+                trackDistanceM = trackDistM,
+                offRouteThresholdM = 35.0,
+                offRouteAlertEnabled = true
+            )
+            assertNotNull(res.status)
+            assertFalse(res.status!!.isOffRoute)
+            if (y <= 975) {
+                val expectedRouteM = 1015.0 + (1000.0 - y)
+                assertEquals(
+                    "Session tracker return at y=${y}m must stay locked on return leg (~$expectedRouteM)",
+                    expectedRouteM,
+                    res.status!!.progressDistanceM,
+                    15.0
+                )
+            }
+        }
+
+        // 4) Off-route detour freezes continuity anchor & enforces 45s off-route alert cooldown
+        tracker.reset()
+        nowMs = t0
+        val onRouteAnchor = tracker.evaluateFix(
+            ghostTrackId = 70L, ghostTrackName = "Avenue", ghostPoints = avenueGhost,
+            currentLat = lat0 + 400.0 * degPerMLat, currentLon = lon0,
+            timestampMs = nowMs, elapsedMs = 80_000L, trackDistanceM = 400.0,
+            offRouteThresholdM = 35.0, offRouteAlertEnabled = true
+        )
+        val anchorBeforeDetour = tracker.currentProgressHintM!!
+        assertEquals(400.0, anchorBeforeDetour, 10.0)
+        assertFalse(onRouteAnchor.shouldTriggerOffRouteAlert)
+
+        // Detour 80m East -> triggers first alert, does NOT mutate anchor
+        nowMs += 5_000L
+        val off1 = tracker.evaluateFix(
+            ghostTrackId = 70L, ghostTrackName = "Avenue", ghostPoints = avenueGhost,
+            currentLat = lat0 + 420.0 * degPerMLat, currentLon = lon0 + 80.0 * degPerMLon,
+            timestampMs = nowMs, elapsedMs = 85_000L, trackDistanceM = 480.0,
+            offRouteThresholdM = 35.0, offRouteAlertEnabled = true
+        )
+        assertTrue(off1.status!!.isOffRoute)
+        assertTrue("First off-route fix must trigger alert", off1.shouldTriggerOffRouteAlert)
+        assertEquals("Off-route fix must freeze continuity anchor", anchorBeforeDetour, tracker.currentProgressHintM!!, 1e-6)
+
+        // 20s later still off-route -> suppressed by 45s cooldown
+        nowMs += 20_000L
+        val off2 = tracker.evaluateFix(
+            ghostTrackId = 70L, ghostTrackName = "Avenue", ghostPoints = avenueGhost,
+            currentLat = lat0 + 440.0 * degPerMLat, currentLon = lon0 + 80.0 * degPerMLon,
+            timestampMs = nowMs, elapsedMs = 105_000L, trackDistanceM = 500.0,
+            offRouteThresholdM = 35.0, offRouteAlertEnabled = true
+        )
+        assertFalse("Off-route alert inside 45s cooldown must be suppressed", off2.shouldTriggerOffRouteAlert)
+        assertEquals(anchorBeforeDetour, tracker.currentProgressHintM!!, 1e-6)
+
+        // +30s more (50s since last alert) -> triggers again
+        nowMs += 30_000L
+        val off3 = tracker.evaluateFix(
+            ghostTrackId = 70L, ghostTrackName = "Avenue", ghostPoints = avenueGhost,
+            currentLat = lat0 + 460.0 * degPerMLat, currentLon = lon0 + 80.0 * degPerMLon,
+            timestampMs = nowMs, elapsedMs = 135_000L, trackDistanceM = 520.0,
+            offRouteThresholdM = 35.0, offRouteAlertEnabled = true
+        )
+        assertTrue("Off-route alert after >=45s cooldown must fire again", off3.shouldTriggerOffRouteAlert)
+
+        // 5) Mid-run ghost attach (trackDistanceM = 500m >= 50m) after moving North with NO ghost loaded:
+        // Warmed-up movement bearing must immediately lock onto outbound (500m), not closer return (1515m)!
+        tracker.reset()
+        nowMs = t0
+        for (y in listOf(480.0, 485.0, 490.0, 495.0)) {
+            val noGhost = tracker.evaluateFix(
+                ghostTrackId = null, ghostTrackName = "", ghostPoints = emptyList(),
+                currentLat = lat0 + y * degPerMLat, currentLon = lon0 + 14.0 * degPerMLon,
+                timestampMs = nowMs, elapsedMs = nowMs - t0, trackDistanceM = y,
+                offRouteThresholdM = 35.0, offRouteAlertEnabled = true
+            )
+            assertNull(noGhost.status)
+            assertNull(tracker.currentProgressHintM)
+            nowMs += 1_000L
+        }
+        val midAttach = tracker.evaluateFix(
+            ghostTrackId = 70L, ghostTrackName = "Avenue", ghostPoints = avenueGhost,
+            currentLat = lat0 + 500.0 * degPerMLat, currentLon = lon0 + 14.0 * degPerMLon,
+            timestampMs = nowMs, elapsedMs = 100_000L, trackDistanceM = 500.0,
+            offRouteThresholdM = 35.0, offRouteAlertEnabled = true
+        )
+        assertNotNull(midAttach.status)
+        assertEquals(
+            "Mid-run ghost attach while running North must lock onto outbound (~500m), not return (~1515m)",
+            500.0,
+            midAttach.status!!.progressDistanceM,
+            15.0
+        )
+
+        // 6) Swapping ghost track ID resets anchor cleanly; clearing ghost clears status & hint
+        val otherGhost = listOf(pt(99L, 0.0, 0.0, t0), pt(99L, 0.0, 1000.0, t0 + 200_000L))
+        val swapped = tracker.evaluateFix(
+            ghostTrackId = 99L, ghostTrackName = "Other", ghostPoints = otherGhost,
+            currentLat = lat0 + 100.0 * degPerMLat, currentLon = lon0,
+            timestampMs = nowMs + 1_000L, elapsedMs = 101_000L, trackDistanceM = 505.0,
+            offRouteThresholdM = 35.0, offRouteAlertEnabled = true
+        )
+        assertEquals(99L, swapped.status!!.ghostTrackId)
+        assertEquals(100.0, tracker.currentProgressHintM!!, 5.0)
+
+        val cleared = tracker.evaluateFix(
+            ghostTrackId = null, ghostTrackName = "", ghostPoints = emptyList(),
+            currentLat = lat0 + 105.0 * degPerMLat, currentLon = lon0,
+            timestampMs = nowMs + 2_000L, elapsedMs = 102_000L, trackDistanceM = 510.0,
+            offRouteThresholdM = 35.0, offRouteAlertEnabled = true
+        )
+        assertNull(cleared.status)
+        assertNull(tracker.currentProgressHintM)
+    }
 }

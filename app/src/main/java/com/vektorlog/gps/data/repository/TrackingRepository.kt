@@ -66,6 +66,9 @@ class TrackingRepository(
     private val _activeTrackPoints = MutableStateFlow<List<TrackPointEntity>>(emptyList())
     val activeTrackPoints: StateFlow<List<TrackPointEntity>> = _activeTrackPoints.asStateFlow()
 
+    @Volatile
+    private var activeGhostSnapshot: Pair<TrackEntity, List<TrackPointEntity>>? = null
+
     private val _ghostTrack = MutableStateFlow<TrackEntity?>(null)
     val ghostTrack: StateFlow<TrackEntity?> = _ghostTrack.asStateFlow()
 
@@ -74,6 +77,8 @@ class TrackingRepository(
 
     private val _ghostRouteStatus = MutableStateFlow<GhostRouteStatus?>(null)
     val ghostRouteStatus: StateFlow<GhostRouteStatus?> = _ghostRouteStatus.asStateFlow()
+
+    fun getActiveGhostSnapshot(): Pair<TrackEntity, List<TrackPointEntity>>? = activeGhostSnapshot
 
     val allTracksFlow: Flow<List<TrackEntity>> = trackDao.observeAllTracks()
     val allPointCoordsFlow: Flow<List<PointCoordProjection>> = trackDao.observeAllPointCoords()
@@ -113,25 +118,32 @@ class TrackingRepository(
         _activeTrackPoints.value = points.takeLast(8000)
     }
 
-    suspend fun loadGhostTrack(trackId: Long?) {
-        if (trackId == null || trackId <= 0L) {
+    private fun setActiveGhostSnapshot(track: TrackEntity?, points: List<TrackPointEntity>) {
+        if (track != null && points.size >= 2) {
+            activeGhostSnapshot = track to points
+            _ghostTrack.value = track
+            _ghostTrackPoints.value = points
+        } else {
+            activeGhostSnapshot = null
             _ghostTrack.value = null
             _ghostTrackPoints.value = emptyList()
-            _ghostRouteStatus.value = null
+        }
+        _ghostRouteStatus.value = null
+    }
+
+    suspend fun loadGhostTrack(trackId: Long?) {
+        if (trackId == null || trackId <= 0L) {
+            setActiveGhostSnapshot(null, emptyList())
             settingsRepository.setActiveGhostTrackId(-1L)
             return
         }
         val track = trackDao.getTrackById(trackId)
         val pts = if (track != null) trackDao.getPointsForTrack(trackId) else emptyList()
         if (track != null && pts.size >= 2) {
-            _ghostTrack.value = track
-            _ghostTrackPoints.value = pts
-            _ghostRouteStatus.value = null
+            setActiveGhostSnapshot(track, pts)
             settingsRepository.setActiveGhostTrackId(trackId)
         } else {
-            _ghostTrack.value = null
-            _ghostTrackPoints.value = emptyList()
-            _ghostRouteStatus.value = null
+            setActiveGhostSnapshot(null, emptyList())
             settingsRepository.setActiveGhostTrackId(-1L)
         }
     }
@@ -240,9 +252,7 @@ class TrackingRepository(
     suspend fun deleteTrack(trackId: Long) {
         trackDao.deleteTrackById(trackId)
         if (_ghostTrack.value?.id == trackId) {
-            _ghostTrack.value = null
-            _ghostTrackPoints.value = emptyList()
-            _ghostRouteStatus.value = null
+            setActiveGhostSnapshot(null, emptyList())
             settingsRepository.setActiveGhostTrackId(-1L)
         }
     }
@@ -255,14 +265,18 @@ class TrackingRepository(
         mode: TransportMode
     ) {
         val existing = trackDao.getTrackById(trackId) ?: return
-        trackDao.updateTrack(
-            existing.copy(
-                name = name.trim().ifBlank { existing.name },
-                notes = notes.trim(),
-                tags = tags.trim(),
-                transportMode = mode
-            )
+        val updated = existing.copy(
+            name = name.trim().ifBlank { existing.name },
+            notes = notes.trim(),
+            tags = tags.trim(),
+            transportMode = mode
         )
+        trackDao.updateTrack(updated)
+        val currentGhost = activeGhostSnapshot
+        if (currentGhost != null && currentGhost.first.id == trackId) {
+            activeGhostSnapshot = updated to currentGhost.second
+            _ghostTrack.value = updated
+        }
     }
 
     suspend fun addWaypoint(
@@ -445,6 +459,9 @@ class TrackingRepository(
             }
             newTrackId = secondId
         }
+        if (_ghostTrack.value?.id == track.id) {
+            loadGhostTrack(track.id)
+        }
         return newTrackId
     }
 
@@ -483,6 +500,9 @@ class TrackingRepository(
             trackDao.insertPoints(newPoints.map { it.copy(id = 0L, trackId = track.id) })
             val updated = TrackEditorEngine.recomputeTrackMetadata(track, newPoints, preserveManualMode = true)
             trackDao.updateTrack(updated)
+        }
+        if (_ghostTrack.value?.id == track.id) {
+            loadGhostTrack(track.id)
         }
     }
 
@@ -576,6 +596,10 @@ class TrackingRepository(
             val cutoff = System.currentTimeMillis() - settings.retentionDays * 86_400_000L
             trackDao.deleteTracksOlderThan(cutoff)
             savedPlaceDao.pruneOldGeofenceEvents(cutoff)
+            val activeGhostId = _ghostTrack.value?.id
+            if (activeGhostId != null && trackDao.getTrackById(activeGhostId) == null) {
+                loadGhostTrack(null)
+            }
         }
     }
 

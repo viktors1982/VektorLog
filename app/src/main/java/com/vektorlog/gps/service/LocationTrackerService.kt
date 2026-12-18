@@ -46,7 +46,7 @@ import com.vektorlog.gps.domain.BiomechanicsAnalyticsEngine
 import com.vektorlog.gps.domain.FilterConfig
 import com.vektorlog.gps.domain.FilterDecision
 import com.vektorlog.gps.domain.GeofenceEngine
-import com.vektorlog.gps.domain.GhostRouteEngine
+import com.vektorlog.gps.domain.GhostRouteSessionTracker
 import com.vektorlog.gps.domain.GnssGeometryEngine
 import com.vektorlog.gps.domain.RawGpsFix
 import com.vektorlog.gps.domain.RejectionReason
@@ -92,6 +92,7 @@ class LocationTrackerService : LifecycleService(), LocationListenerCompat, Senso
     private val barometerEngine = BarometerAltitudeEngine()
     private val guardEngine = TrackingGuardEngine()
     private val geofenceEngine = GeofenceEngine()
+    private val ghostSessionTracker = GhostRouteSessionTracker()
 
     @Volatile
     private var currentSettings: VektorLogSettings = VektorLogSettings()
@@ -129,17 +130,6 @@ class LocationTrackerService : LifecycleService(), LocationListenerCompat, Senso
     private var lastAnnouncedSplitMovingMs: Long = 0L
     private var lastSplitStepM: Double = 0.0
     private var lastAudioCuesEnabled: Boolean = false
-    private var lastOffRouteAlertMs: Long = 0L
-    private var lastGhostTrackId: Long? = null
-    private var lastGhostPointsRef: List<TrackPointEntity>? = null
-    private var lastGhostProgressDistM: Double? = null
-
-    private fun resetGhostTrackingState() {
-        lastGhostTrackId = null
-        lastGhostPointsRef = null
-        lastGhostProgressDistM = null
-        lastOffRouteAlertMs = 0L
-    }
 
     override fun attachBaseContext(newBase: Context) {
         super.attachBaseContext(AppLocaleManager.wrapContext(newBase))
@@ -406,7 +396,7 @@ class LocationTrackerService : LifecycleService(), LocationListenerCompat, Senso
                 lastAnnouncedSplitMovingMs = analytics.movingDurationMs
                 lastSplitStepM = stepM
                 lastAudioCuesEnabled = currentSettings.audioSplitCuesEnabled
-                resetGhostTrackingState()
+                ghostSessionTracker.reset()
                 startLat = track.startLat ?: pts.firstOrNull()?.latitude
                 startLon = track.startLon ?: pts.firstOrNull()?.longitude
                 startAlt = pts.firstOrNull()?.altitudeM
@@ -485,7 +475,7 @@ class LocationTrackerService : LifecycleService(), LocationListenerCompat, Senso
                 lastAnnouncedSplitMovingMs = 0L
                 lastSplitStepM = currentSettings.audioSplitIntervalMeters.coerceAtLeast(250).toDouble()
                 lastAudioCuesEnabled = currentSettings.audioSplitCuesEnabled
-                resetGhostTrackingState()
+                ghostSessionTracker.reset()
                 lastFixTimeMs = 0L
                 lastGpsFixTimeMs = 0L
                 lastMetadataFlushMs = 0L
@@ -565,7 +555,7 @@ class LocationTrackerService : LifecycleService(), LocationListenerCompat, Senso
             repository.finalizeActiveTrack(track.id, readBatteryPercent())
         }
         activeTrack = null
-        resetGhostTrackingState()
+        ghostSessionTracker.reset()
         repository.setTrackingState(TrackingState.IDLE)
         repository.updateGhostRouteStatus(null)
         repository.updateLiveTelemetry(
@@ -887,7 +877,7 @@ class LocationTrackerService : LifecycleService(), LocationListenerCompat, Senso
             lastAnnouncedSplitMovingMs = 0L
             lastSplitStepM = settings.audioSplitIntervalMeters.coerceAtLeast(250).toDouble()
             lastAudioCuesEnabled = settings.audioSplitCuesEnabled
-            resetGhostTrackingState()
+            ghostSessionTracker.reset()
             repository.updateGhostRouteStatus(null)
             lastFixTimeMs = 0L
             lastGpsFixTimeMs = 0L
@@ -1067,46 +1057,31 @@ class LocationTrackerService : LifecycleService(), LocationListenerCompat, Senso
         repository.updateLiveTelemetry(liveTelemetry)
 
         // Evaluate Active Ghost / Reference Route & Off-Route Guard
-        val ghostTrack = repository.ghostTrack.value
-        val ghostPoints = repository.ghostTrackPoints.value
-        if (ghostTrack != null && ghostPoints.size >= 2) {
-            if (lastGhostTrackId != ghostTrack.id || lastGhostPointsRef !== ghostPoints) {
-                lastGhostTrackId = ghostTrack.id
-                lastGhostPointsRef = ghostPoints
-                lastOffRouteAlertMs = 0L
-                lastGhostProgressDistM = if (trackDistanceM < 50.0) 0.0 else null
-            }
-            val ghostStatus = GhostRouteEngine.evaluate(
-                ghostTrackId = ghostTrack.id,
-                ghostTrackName = ghostTrack.name,
-                referencePoints = ghostPoints,
-                currentLat = accepted.latitude,
-                currentLon = accepted.longitude,
-                currentElapsedMs = totalDur,
-                offRouteThresholdM = settings.offRouteAlertMeters.toDouble(),
-                previousProgressDistM = lastGhostProgressDistM
-            )
-            if (ghostStatus != null && !ghostStatus.isOffRoute) {
-                lastGhostProgressDistM = ghostStatus.progressDistanceM
-            }
+        val ghostSnapshot = repository.getActiveGhostSnapshot()
+        val ghostEval = ghostSessionTracker.evaluateFix(
+            ghostTrackId = ghostSnapshot?.first?.id,
+            ghostTrackName = ghostSnapshot?.first?.name.orEmpty(),
+            ghostPoints = ghostSnapshot?.second.orEmpty(),
+            currentLat = accepted.latitude,
+            currentLon = accepted.longitude,
+            timestampMs = fix.timestampMs,
+            elapsedMs = totalDur,
+            trackDistanceM = trackDistanceM,
+            offRouteThresholdM = settings.offRouteAlertMeters.toDouble(),
+            offRouteAlertEnabled = settings.offRouteAlertEnabled
+        )
+        val ghostStatus = ghostEval.status
+        if (ghostStatus != null || repository.ghostRouteStatus.value != null) {
             repository.updateGhostRouteStatus(ghostStatus)
-            if (ghostStatus != null && ghostStatus.isOffRoute && settings.offRouteAlertEnabled &&
-                fix.timestampMs - lastOffRouteAlertMs >= 45_000L
-            ) {
-                lastOffRouteAlertMs = fix.timestampMs
-                val distFormatted = FormatUtils.formatDistance(ghostStatus.offRouteDistanceM, settings.unitSystem)
-                postAlertNotification(
-                    title = localizedString(R.string.notif_off_route_title),
-                    body = localizedString(R.string.notif_off_route_body, distFormatted, ghostTrack.name)
-                )
-                if (settings.audioSplitCuesEnabled) {
-                    audioCueCoach.announceOffRoute(ghostStatus.offRouteDistanceM, settings.unitSystem)
-                }
-            }
-        } else {
-            resetGhostTrackingState()
-            if (repository.ghostRouteStatus.value != null) {
-                repository.updateGhostRouteStatus(null)
+        }
+        if (ghostEval.shouldTriggerOffRouteAlert && ghostStatus != null && ghostSnapshot != null) {
+            val distFormatted = FormatUtils.formatDistance(ghostStatus.offRouteDistanceM, settings.unitSystem)
+            postAlertNotification(
+                title = localizedString(R.string.notif_off_route_title),
+                body = localizedString(R.string.notif_off_route_body, distFormatted, ghostSnapshot.first.name)
+            )
+            if (settings.audioSplitCuesEnabled) {
+                audioCueCoach.announceOffRoute(ghostStatus.offRouteDistanceM, settings.unitSystem)
             }
         }
 
@@ -1383,7 +1358,7 @@ class LocationTrackerService : LifecycleService(), LocationListenerCompat, Senso
         unregisterGnssCallback()
         floatingHud.hide()
         audioCueCoach.shutdown()
-        resetGhostTrackingState()
+        ghostSessionTracker.reset()
         isForegroundStarted = false
         repository.setServiceRunning(false)
         super.onDestroy()
