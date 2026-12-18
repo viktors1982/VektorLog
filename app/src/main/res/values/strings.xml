@@ -29,6 +29,7 @@
     <string name="status_paused">Paused</string>
     <string name="status_auto_paused">Auto-Paused</string>
     <string name="status_ready">Ready</string>
+    <string name="hud_waiting_gps">VektorLog • GPS…</string>
     <string name="geofence_entered">Arrived</string>
     <string name="geofence_exited">Departed</string>
 
@@ -102,10 +103,12 @@
     <string name="track_detail_toolkit">Track Toolkit</string>
     <string name="track_toolkit_simplify">Simplify (Douglas-Peucker)</string>
     <string name="track_toolkit_outliers">Remove GPS Outliers</string>
-    <string name="track_toolkit_trim">Trim Start / End (10%)</string>
-    <string name="track_toolkit_split">Split at Midpoint</string>
+    <string name="track_toolkit_trim">Trim Start / End</string>
+    <string name="track_toolkit_split">Split Track</string>
     <string name="track_detail_splits">Distance Splits</string>
     <string name="track_detail_moving_stopped">Moving vs Stopped</string>
+    <string name="track_delete_confirm_title">Delete Track?</string>
+    <string name="track_delete_confirm_body">This permanently deletes this track and all of its GPS points.</string>
 
     <!-- Insights & Places -->
     <string name="insights_title">Super-Tracking Insights</string>
@@ -133,6 +136,10 @@
     <string name="settings_export_backup">Export Full JSON Backup</string>
     <string name="settings_clear_tiles">Clear Cached Map Tiles</string>
     <string name="settings_battery_unrestricted">Battery Optimization Exemption</string>
+    <string name="settings_keep_screen_on">Keep Screen On (Live Tab)</string>
+    <string name="settings_keep_screen_on_desc">Prevent screen timeout while viewing live GPS cockpit</string>
+    <string name="settings_retention_title">History Auto-Retention</string>
+    <string name="settings_retention_forever">Forever</string>
 
     <!-- Onboarding -->
     <string name="onboarding_step1_title">Own Your Movement History</string>

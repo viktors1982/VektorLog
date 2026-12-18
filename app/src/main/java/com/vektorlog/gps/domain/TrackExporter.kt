@@ -286,41 +286,49 @@ object TrackExporter {
         waypoints: List<WaypointEntity>,
         places: List<SavedPlaceEntity>
     ): ExportPayload {
+        val trackIndexById = HashMap<Long, Int>(tracks.size)
         val tracksArr = JSONArray()
-        for (t in tracks) {
+        tracks.forEachIndexed { idx, t ->
+            trackIndexById[t.id] = idx
             val ptsArr = JSONArray()
             for (p in pointsByTrack[t.id].orEmpty()) {
-                ptsArr.put(
-                    JSONObject()
-                        .put("ts", p.timestampMs)
-                        .put("lat", p.latitude)
-                        .put("lon", p.longitude)
-                        .put("alt", p.altitudeM)
-                        .put("spd", p.speedMps.toDouble())
-                        .put("brg", p.bearingDeg.toDouble())
-                        .put("acc", p.accuracyM.toDouble())
-                        .put("sat", p.satellitesUsed)
-                        .put("grd", p.gradePercent.toDouble())
-                        .put("mode", p.transportMode.name)
-                )
+                val pObj = JSONObject()
+                    .put("ts", p.timestampMs)
+                    .put("lat", p.latitude)
+                    .put("lon", p.longitude)
+                    .put("alt", p.altitudeM)
+                    .put("spd", p.speedMps.toDouble())
+                    .put("brg", p.bearingDeg.toDouble())
+                    .put("acc", p.accuracyM.toDouble())
+                    .put("sat", p.satellitesUsed)
+                    .put("grd", p.gradePercent.toDouble())
+                    .put("mode", p.transportMode.name)
+                    .put("provider", p.provider)
+                if (p.barometricAltitudeM != null) pObj.put("baroAlt", p.barometricAltitudeM)
+                if (p.verticalAccuracyM != null) pObj.put("vAcc", p.verticalAccuracyM.toDouble())
+                if (p.batteryPercent != null) pObj.put("batt", p.batteryPercent)
+                ptsArr.put(pObj)
             }
-            tracksArr.put(
-                JSONObject()
-                    .put("name", t.name)
-                    .put("notes", t.notes)
-                    .put("tags", t.tags)
-                    .put("startedAtMs", t.startedAtMs)
-                    .put("endedAtMs", t.endedAtMs ?: JSONObject.NULL)
-                    .put("transportMode", t.transportMode.name)
-                    .put("profileName", t.profileName)
-                    .put("points", ptsArr)
-            )
+            val tObj = JSONObject()
+                .put("name", t.name)
+                .put("notes", t.notes)
+                .put("tags", t.tags)
+                .put("startedAtMs", t.startedAtMs)
+                .put("endedAtMs", t.endedAtMs ?: JSONObject.NULL)
+                .put("transportMode", t.transportMode.name)
+                .put("profileName", t.profileName)
+                .put("points", ptsArr)
+            if (t.batteryStartPct != null) tObj.put("batteryStartPct", t.batteryStartPct)
+            if (t.batteryEndPct != null) tObj.put("batteryEndPct", t.batteryEndPct)
+            tracksArr.put(tObj)
         }
 
         val wptArr = JSONArray()
         for (w in waypoints) {
+            val mappedTrackIdx = w.trackId?.let { trackIndexById[it] }
             wptArr.put(
                 JSONObject()
+                    .put("trackIndex", mappedTrackIdx ?: JSONObject.NULL)
                     .put("timestampMs", w.timestampMs)
                     .put("latitude", w.latitude)
                     .put("longitude", w.longitude)
@@ -334,18 +342,19 @@ object TrackExporter {
 
         val placeArr = JSONArray()
         for (pl in places) {
-            placeArr.put(
-                JSONObject()
-                    .put("name", pl.name)
-                    .put("category", pl.category.name)
-                    .put("latitude", pl.latitude)
-                    .put("longitude", pl.longitude)
-                    .put("radiusMeters", pl.radiusMeters.toDouble())
-                    .put("isPrivacyZone", pl.isPrivacyZone)
-                    .put("notifyOnEnter", pl.notifyOnEnter)
-                    .put("notifyOnExit", pl.notifyOnExit)
-                    .put("createdAtMs", pl.createdAtMs)
-            )
+            val plObj = JSONObject()
+                .put("name", pl.name)
+                .put("category", pl.category.name)
+                .put("latitude", pl.latitude)
+                .put("longitude", pl.longitude)
+                .put("radiusMeters", pl.radiusMeters.toDouble())
+                .put("isPrivacyZone", pl.isPrivacyZone)
+                .put("notifyOnEnter", pl.notifyOnEnter)
+                .put("notifyOnExit", pl.notifyOnExit)
+                .put("createdAtMs", pl.createdAtMs)
+                .put("visitCount", pl.visitCount)
+            if (pl.lastVisitedMs != null) plObj.put("lastVisitedMs", pl.lastVisitedMs)
+            placeArr.put(plObj)
         }
 
         val root = JSONObject()
@@ -366,7 +375,7 @@ object TrackExporter {
     private fun formatIso(epochMs: Long): String = isoFormatter.format(Instant.ofEpochMilli(epochMs))
 
     private fun sanitizeFilename(raw: String): String {
-        val cleaned = raw.trim().replace(Regex("[^a-zA-Z0-9._-]+"), "_").trim('_')
+        val cleaned = raw.trim().replace(Regex("[^a-zA-Z0-9._-]+"), "_").trim('_', '.')
         return if (cleaned.isBlank()) "vektorlog_track" else cleaned.take(64)
     }
 

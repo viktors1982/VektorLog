@@ -47,7 +47,8 @@ object TimelineSegmentationEngine {
         savedPlaces: List<SavedPlaceEntity>,
         stayRadiusMeters: Double = 75.0,
         minStayDurationMs: Long = 3 * 60_000L, // 3 minutes
-        minTripDistanceMeters: Double = 40.0
+        minTripDistanceMeters: Double = 40.0,
+        maxTripGapMs: Long = 20 * 60_000L // split disconnected trips across >20 min tracking gaps
     ): List<TimelineSegment> {
         if (points.isEmpty()) return emptyList()
         val sorted = points.sortedBy { it.timestampMs }
@@ -106,7 +107,7 @@ object TimelineSegmentationEngine {
         for (range in stayRanges) {
             if (range.first > cursor) {
                 val tripPoints = sorted.subList(cursor, (range.first + 1).coerceAtMost(sorted.size))
-                buildTrip(tripPoints, minTripDistanceMeters)?.let { segments.add(it) }
+                addTripsSplitByGaps(tripPoints, minTripDistanceMeters, maxTripGapMs, segments)
             }
             val stayPoints = sorted.subList(range.first, range.last + 1)
             val avgLat = stayPoints.map { it.latitude }.average()
@@ -123,17 +124,40 @@ object TimelineSegmentationEngine {
                     pointCount = stayPoints.size
                 )
             )
-            cursor = range.last + 1
+            // Keep stay's last point as departure anchor for any subsequent trip
+            cursor = range.last
         }
 
         if (cursor < sorted.size - 1) {
             val remaining = sorted.subList(cursor, sorted.size)
-            buildTrip(remaining, minTripDistanceMeters)?.let { segments.add(it) }
+            addTripsSplitByGaps(remaining, minTripDistanceMeters, maxTripGapMs, segments)
         } else if (segments.isEmpty()) {
-            buildTrip(sorted, 0.0)?.let { segments.add(it) }
+            addTripsSplitByGaps(sorted, 0.0, maxTripGapMs, segments)
         }
 
         return segments
+    }
+
+    private fun addTripsSplitByGaps(
+        tripPoints: List<TrackPointEntity>,
+        minDistanceM: Double,
+        maxTripGapMs: Long,
+        out: MutableList<TimelineSegment>
+    ) {
+        if (tripPoints.size < 2) return
+        var segStart = 0
+        for (i in 1 until tripPoints.size) {
+            val prev = tripPoints[i - 1]
+            val cur = tripPoints[i]
+            val dt = cur.timestampMs - prev.timestampMs
+            val trackChangedWithJump = prev.trackId != cur.trackId &&
+                (dt > 5 * 60_000L || GeoMath.distanceMeters(prev.latitude, prev.longitude, cur.latitude, cur.longitude) > 250.0)
+            if (dt > maxTripGapMs || trackChangedWithJump) {
+                buildTrip(tripPoints.subList(segStart, i), minDistanceM)?.let { out.add(it) }
+                segStart = i
+            }
+        }
+        buildTrip(tripPoints.subList(segStart, tripPoints.size), minDistanceM)?.let { out.add(it) }
     }
 
     private fun buildTrip(

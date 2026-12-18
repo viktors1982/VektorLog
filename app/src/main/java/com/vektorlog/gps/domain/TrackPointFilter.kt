@@ -80,6 +80,23 @@ class TrackPointFilter {
         anchorLon = null
     }
 
+    fun seedFromLastPoint(latitude: Double, longitude: Double, timestampMs: Long, accuracyM: Float = 15f) {
+        if (!latitude.isFinite() || !longitude.isFinite() ||
+            latitude !in -90.0..90.0 || longitude !in -180.0..180.0
+        ) return
+        val acc = if (accuracyM.isFinite() && accuracyM > 0f) accuracyM else 15f
+        initialized = true
+        estLat = latitude
+        estLon = longitude
+        varianceM2 = acc.toDouble().pow(2)
+        lastTimestampMs = timestampMs
+        lastAcceptedLat = latitude
+        lastAcceptedLon = longitude
+        lastAcceptedTimeMs = timestampMs
+        anchorLat = latitude
+        anchorLon = longitude
+    }
+
     fun process(fix: RawGpsFix, config: FilterConfig): FilterDecision {
         if (!fix.latitude.isFinite() || !fix.longitude.isFinite() ||
             fix.latitude !in -90.0..90.0 || fix.longitude !in -180.0..180.0 ||
@@ -88,6 +105,7 @@ class TrackPointFilter {
             return FilterDecision.Rejected(RejectionReason.INVALID_COORDINATES)
         }
 
+        val safeSpeedMps = if (fix.speedMps.isFinite() && fix.speedMps >= 0f) fix.speedMps else 0f
         val accuracy = if (fix.accuracyM.isFinite() && fix.accuracyM > 0f) fix.accuracyM else 15f
         if (accuracy > config.maxAccuracyMeters) {
             return FilterDecision.Rejected(RejectionReason.POOR_ACCURACY)
@@ -109,7 +127,7 @@ class TrackPointFilter {
                 longitude = estLon,
                 rawLatitude = fix.latitude,
                 rawLongitude = fix.longitude,
-                speedMps = max(0f, fix.speedMps),
+                speedMps = safeSpeedMps,
                 distanceFromPreviousM = 0.0,
                 isStationaryLocked = false
             )
@@ -133,19 +151,19 @@ class TrackPointFilter {
 
         // Anti-drift indoor stationary lock:
         // If reported speed is near zero and jump is smaller than accuracy jitter radius, lock to anchor.
-        val speedForDrift = if (fix.speedMps > 0f) fix.speedMps else impliedSpeedMps.toFloat()
+        val speedForDrift = if (safeSpeedMps > 0f) safeSpeedMps else impliedSpeedMps.toFloat()
         if (config.antiDriftEnabled) {
             val aLat = anchorLat ?: lastAcceptedLat
             val aLon = anchorLon ?: lastAcceptedLon
             val distFromAnchor = GeoMath.distanceMeters(aLat, aLon, fix.latitude, fix.longitude)
             val driftRadiusM = max(8.0, accuracy.toDouble() * 0.9)
-            if (fix.speedMps <= config.stationarySpeedThresholdMps && distFromAnchor < driftRadiusM) {
+            if (safeSpeedMps <= config.stationarySpeedThresholdMps && distFromAnchor < driftRadiusM) {
                 lastTimestampMs = fix.timestampMs
                 return FilterDecision.Rejected(RejectionReason.STATIONARY_DRIFT)
             }
         }
 
-        // 2D Kalman position update (time-scaled process noise)
+        // 2D Kalman position update (time-scaled process noise, antimeridian-safe longitude delta)
         val filteredLat: Double
         val filteredLon: Double
         if (config.kalmanEnabled) {
@@ -154,7 +172,12 @@ class TrackPointFilter {
             val measurementVar = max(1.0, accuracy.toDouble().pow(2))
             val k = varianceM2 / (varianceM2 + measurementVar)
             estLat += k * (fix.latitude - estLat)
-            estLon += k * (fix.longitude - estLon)
+            var dLon = fix.longitude - estLon
+            if (dLon > 180.0) dLon -= 360.0
+            if (dLon < -180.0) dLon += 360.0
+            estLon += k * dLon
+            if (estLon > 180.0) estLon -= 360.0
+            if (estLon < -180.0) estLon += 360.0
             varianceM2 *= (1.0 - k)
             filteredLat = estLat
             filteredLon = estLon
@@ -171,8 +194,8 @@ class TrackPointFilter {
             return FilterDecision.Rejected(RejectionReason.MIN_DISTANCE_NOT_MET)
         }
 
-        val computedSpeed = if (fix.speedMps > 0.05f) {
-            fix.speedMps
+        val computedSpeed = if (safeSpeedMps > 0.05f) {
+            safeSpeedMps
         } else {
             (movedMeters / dtFromAcceptedSec).toFloat().coerceAtMost(config.maxPlausibleSpeedMps)
         }

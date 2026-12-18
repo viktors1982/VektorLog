@@ -35,6 +35,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.RangeSlider
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SnackbarHost
@@ -50,6 +51,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import kotlin.math.abs
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
@@ -79,7 +81,6 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
-import java.util.Locale
 import kotlin.math.ln
 import kotlin.math.max
 
@@ -105,28 +106,33 @@ fun TrackDetailScreen(
     }
 
     var viewport by remember { mutableStateOf(MapViewportState()) }
+    var fittedForTrack by remember(trackId) { mutableStateOf(false) }
     var colorMode by remember { mutableStateOf(TrackColorMode.SPEED) }
     var playbackPlaying by remember { mutableStateOf(false) }
     var playbackIdx by remember { mutableIntStateOf(0) }
     var playbackSpeed by remember { mutableIntStateOf(5) }
 
     var showEditDialog by remember { mutableStateOf(false) }
+    var showDeleteConfirm by remember { mutableStateOf(false) }
+    var showTrimDialog by remember { mutableStateOf(false) }
+    var trimRange by remember { mutableStateOf(0.05f..0.95f) }
     var editName by remember { mutableStateOf("") }
     var editNotes by remember { mutableStateOf("") }
     var editTags by remember { mutableStateOf("") }
     var editMode by remember { mutableStateOf(TransportMode.UNKNOWN) }
 
-    LaunchedEffect(points.size) {
-        if (points.isNotEmpty()) {
+    LaunchedEffect(trackId, points.size) {
+        if (points.isNotEmpty() && !fittedForTrack) {
             val bounds = GeoMath.computeBounds(points.map { GeoPoint(it.latitude, it.longitude) })
             if (bounds != null) {
                 val latSpan = max(0.001, bounds.maxLat - bounds.minLat)
                 val lonSpan = max(0.001, bounds.maxLon - bounds.minLon)
                 val z = (ln(360.0 / max(latSpan, lonSpan)) / ln(2.0) - 0.8).coerceIn(3.0, 17.5)
                 viewport = MapViewportState(bounds.centerLat, bounds.centerLon, z)
+                fittedForTrack = true
             }
-            if (playbackIdx >= points.size) playbackIdx = 0
         }
+        if (points.isNotEmpty() && playbackIdx >= points.size) playbackIdx = 0
     }
 
     LaunchedEffect(playbackPlaying, playbackSpeed, points.size) {
@@ -210,13 +216,8 @@ fun TrackDetailScreen(
                     }) {
                         Icon(Icons.Default.Edit, contentDescription = "Edit")
                     }
-                    IconButton(onClick = {
-                        scope.launch {
-                            repo.deleteTrack(trackId)
-                            onBack()
-                        }
-                    }) {
-                        Icon(Icons.Default.Delete, contentDescription = "Delete", tint = VektorColors.Coral)
+                    IconButton(onClick = { showDeleteConfirm = true }) {
+                        Icon(Icons.Default.Delete, contentDescription = stringResource(R.string.action_delete), tint = VektorColors.Coral)
                     }
                 }
             )
@@ -247,6 +248,7 @@ fun TrackDetailScreen(
                             waypoints = waypoints,
                             playbackPoint = points.getOrNull(playbackIdx),
                             playbackTrackUpToIndex = if (points.size >= 2) points.subList(0, (playbackIdx + 1).coerceIn(1, points.size)) else null,
+                            unitSystem = settings.unitSystem,
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .height(250.dp)
@@ -388,8 +390,9 @@ fun TrackDetailScreen(
                                     Text(FormatUtils.formatDistance(sp.distanceMeters, settings.unitSystem), fontSize = 12.sp)
                                     Text(FormatUtils.formatPace(sp.avgSpeedMps, settings.unitSystem), fontSize = 12.sp)
                                     Text(FormatUtils.formatSpeed(sp.avgSpeedMps, settings.unitSystem), fontSize = 12.sp)
+                                    val elevSign = if (sp.elevationDeltaM >= 0) "+" else "-"
                                     Text(
-                                        text = String.format(Locale.US, "%+.0fm", sp.elevationDeltaM),
+                                        text = "$elevSign${FormatUtils.formatAltitude(abs(sp.elevationDeltaM), settings.unitSystem)}",
                                         fontSize = 12.sp,
                                         color = if (sp.elevationDeltaM >= 0) VektorColors.Emerald else VektorColors.Sky
                                     )
@@ -470,10 +473,8 @@ fun TrackDetailScreen(
                         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             OutlinedButton(
                                 onClick = {
-                                    scope.launch {
-                                        val removed = repo.trimTrack(trackId, 0.05f, 0.95f)
-                                        snackbarHostState.showSnackbar("Trimmed $removed start/end points")
-                                    }
+                                    trimRange = 0.05f..0.95f
+                                    showTrimDialog = true
                                 },
                                 modifier = Modifier.weight(1f)
                             ) {
@@ -482,9 +483,15 @@ fun TrackDetailScreen(
                             OutlinedButton(
                                 onClick = {
                                     scope.launch {
-                                        val secondId = repo.splitTrackAtFraction(trackId, 0.5f)
+                                        val frac = if (points.size >= 4 && playbackIdx in 1 until points.lastIndex) {
+                                            (playbackIdx.toFloat() / points.lastIndex.toFloat()).coerceIn(0.1f, 0.9f)
+                                        } else {
+                                            0.5f
+                                        }
+                                        val secondId = repo.splitTrackAtFraction(trackId, frac)
                                         if (secondId != null) {
-                                            snackbarHostState.showSnackbar("Split into 2 tracks (Part 2 created)")
+                                            fittedForTrack = false
+                                            snackbarHostState.showSnackbar("Split at ${(frac * 100).toInt()}% (Part 2 created)")
                                         }
                                     }
                                 },
@@ -551,6 +558,73 @@ fun TrackDetailScreen(
             },
             dismissButton = {
                 TextButton(onClick = { showEditDialog = false }) {
+                    Text(stringResource(R.string.action_cancel))
+                }
+            }
+        )
+    }
+
+    if (showDeleteConfirm) {
+        AlertDialog(
+            onDismissRequest = { showDeleteConfirm = false },
+            title = { Text(stringResource(R.string.track_delete_confirm_title)) },
+            text = { Text(stringResource(R.string.track_delete_confirm_body)) },
+            confirmButton = {
+                TextButton(onClick = {
+                    showDeleteConfirm = false
+                    scope.launch {
+                        repo.deleteTrack(trackId)
+                        onBack()
+                    }
+                }) {
+                    Text(stringResource(R.string.action_delete), color = VektorColors.Coral)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showDeleteConfirm = false }) {
+                    Text(stringResource(R.string.action_cancel))
+                }
+            }
+        )
+    }
+
+    if (showTrimDialog) {
+        AlertDialog(
+            onDismissRequest = { showTrimDialog = false },
+            title = { Text(stringResource(R.string.track_toolkit_trim)) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = "Keep ${(trimRange.start * 100).toInt()}% – ${(trimRange.endInclusive * 100).toInt()}% of track",
+                        style = MaterialTheme.typography.bodyMedium
+                    )
+                    RangeSlider(
+                        value = trimRange,
+                        onValueChange = { r ->
+                            if (r.endInclusive - r.start >= 0.10f) {
+                                trimRange = r
+                            }
+                        },
+                        valueRange = 0f..1f
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    val startF = trimRange.start
+                    val endF = trimRange.endInclusive
+                    showTrimDialog = false
+                    scope.launch {
+                        val removed = repo.trimTrack(trackId, startF, endF)
+                        fittedForTrack = false
+                        snackbarHostState.showSnackbar("Trimmed $removed start/end points")
+                    }
+                }) {
+                    Text(stringResource(R.string.action_save))
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showTrimDialog = false }) {
                     Text(stringResource(R.string.action_cancel))
                 }
             }

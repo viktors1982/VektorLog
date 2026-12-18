@@ -42,6 +42,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
@@ -134,33 +135,54 @@ fun MapScreen(
         }
     }
 
-    // Group historical coords into track segments for rendering
-    val groupedTracks = remember(allPointCoords, activePoints) {
-        val byTrack = allPointCoords.groupBy { it.trackId }.values.map { list ->
-            list.map {
-                TrackPointEntity(
-                    trackId = it.trackId,
-                    timestampMs = it.timestampMs,
-                    latitude = it.latitude,
-                    longitude = it.longitude,
-                    altitudeM = it.altitudeM,
-                    speedMps = it.speedMps
-                )
+    // Group historical coords into track segments preserving real grade/mode/accuracy for all 6 color modes
+    val groupedTracks by produceState(
+        initialValue = emptyList<List<TrackPointEntity>>(),
+        allPointCoords,
+        activePoints
+    ) {
+        value = withContext(Dispatchers.Default) {
+            val byTrack = allPointCoords.groupBy { it.trackId }.values.map { list ->
+                list.map {
+                    TrackPointEntity(
+                        trackId = it.trackId,
+                        timestampMs = it.timestampMs,
+                        latitude = it.latitude,
+                        longitude = it.longitude,
+                        altitudeM = it.altitudeM,
+                        speedMps = it.speedMps,
+                        gradePercent = it.gradePercent,
+                        transportMode = it.transportMode,
+                        accuracyM = it.accuracyM
+                    )
+                }
+            }
+            if (activePoints.size >= 2 && byTrack.none { it.firstOrNull()?.trackId == activePoints.first().trackId }) {
+                byTrack + listOf(activePoints)
+            } else {
+                byTrack
             }
         }
-        if (activePoints.size >= 2 && byTrack.none { it.firstOrNull()?.trackId == activePoints.first().trackId }) {
-            byTrack + listOf(activePoints)
-        } else {
-            byTrack
-        }
     }
 
-    val heatmap = remember(allPointCoords, overlayMode) {
-        if (overlayMode == MapOverlayMode.HEATMAP) HeatmapEngine.build(allPointCoords, gridZoom = 15) else null
+    val heatmap by produceState(
+        initialValue = null as com.vektorlog.gps.domain.HeatmapResult?,
+        allPointCoords,
+        overlayMode
+    ) {
+        value = if (overlayMode == MapOverlayMode.HEATMAP) {
+            withContext(Dispatchers.Default) { HeatmapEngine.build(allPointCoords, gridZoom = 15) }
+        } else null
     }
 
-    val fogStats = remember(allPointCoords, overlayMode) {
-        if (overlayMode == MapOverlayMode.FOG_OF_WAR) FogOfWarEngine.compute(allPointCoords) else null
+    val fogStats by produceState(
+        initialValue = null as com.vektorlog.gps.domain.FogOfWarStats?,
+        allPointCoords,
+        overlayMode
+    ) {
+        value = if (overlayMode == MapOverlayMode.FOG_OF_WAR) {
+            withContext(Dispatchers.Default) { FogOfWarEngine.compute(allPointCoords) }
+        } else null
     }
 
     // Playback animation ticker
@@ -207,6 +229,7 @@ fun MapScreen(
             currentBearingDeg = telemetry.bearingDeg,
             playbackPoint = activePlaybackPoint,
             playbackTrackUpToIndex = playbackTrail,
+            unitSystem = settings.unitSystem,
             modifier = Modifier.fillMaxSize()
         )
 
@@ -295,16 +318,19 @@ fun MapScreen(
                         )
                     }
                 }
-            } else if (overlayMode == MapOverlayMode.FOG_OF_WAR && fogStats != null) {
-                Text(
-                    text = "Fog Cleared: ${fogStats.uniqueCellCount} cells • ${FormatUtils.formatAreaKm2(fogStats.exploredAreaKm2)} • Lv.${fogStats.explorerLevel} ${fogStats.rankTitleKey}",
-                    color = VektorColors.Emerald,
-                    fontSize = 12.sp,
-                    fontWeight = FontWeight.Bold,
-                    modifier = Modifier
-                        .background(Color(0xCC040A12), RoundedCornerShape(10.dp))
-                        .padding(horizontal = 10.dp, vertical = 5.dp)
-                )
+            } else if (overlayMode == MapOverlayMode.FOG_OF_WAR) {
+                val currentFog = fogStats
+                if (currentFog != null) {
+                    Text(
+                        text = "Fog Cleared: ${currentFog.uniqueCellCount} cells • ${FormatUtils.formatAreaKm2(currentFog.exploredAreaKm2)} • Lv.${currentFog.explorerLevel} ${currentFog.rankTitleKey}",
+                        color = VektorColors.Emerald,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Bold,
+                        modifier = Modifier
+                            .background(Color(0xCC040A12), RoundedCornerShape(10.dp))
+                            .padding(horizontal = 10.dp, vertical = 5.dp)
+                    )
+                }
             }
         }
 

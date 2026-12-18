@@ -158,6 +158,14 @@ class SettingsRepository(private val context: Context) {
         return safeEnum(raw, AppThemeMode.OLED_BLACK)
     }
 
+    fun getCachedOnboardingCompleted(): Boolean =
+        syncPrefs.getBoolean("onboarding_done", false)
+
+    fun getCachedUnitSystem(): UnitSystem {
+        val raw = syncPrefs.getString("unit_system", UnitSystem.METRIC.name)
+        return safeEnum(raw, UnitSystem.METRIC)
+    }
+
     suspend fun recordFirstLaunchIfNeeded() {
         context.vektorDataStore.edit { prefs ->
             if ((prefs[Keys.FIRST_LAUNCH_MS] ?: 0L) == 0L) {
@@ -172,6 +180,7 @@ class SettingsRepository(private val context: Context) {
     }
 
     suspend fun setUnitSystem(unitSystem: UnitSystem) {
+        syncPrefs.edit().putString("unit_system", unitSystem.name).apply()
         context.vektorDataStore.edit { it[Keys.UNIT_SYSTEM] = unitSystem.name }
     }
 
@@ -218,8 +227,12 @@ class SettingsRepository(private val context: Context) {
     suspend fun setLowBatteryGuard(enabled: Boolean, saverPct: Int? = null, stopPct: Int? = null) {
         context.vektorDataStore.edit {
             it[Keys.LOW_BATT_GUARD] = enabled
-            if (saverPct != null) it[Keys.LOW_BATT_SAVER_PCT] = saverPct.coerceIn(10, 40)
-            if (stopPct != null) it[Keys.LOW_BATT_STOP_PCT] = stopPct.coerceIn(5, 25)
+            val nextSaver = (saverPct ?: it[Keys.LOW_BATT_SAVER_PCT] ?: 20).coerceIn(10, 40)
+            val nextStop = (stopPct ?: it[Keys.LOW_BATT_STOP_PCT] ?: 10).coerceIn(5, (nextSaver - 2).coerceAtLeast(5))
+            if (saverPct != null) it[Keys.LOW_BATT_SAVER_PCT] = nextSaver
+            if (stopPct != null || nextStop != (it[Keys.LOW_BATT_STOP_PCT] ?: 10)) {
+                it[Keys.LOW_BATT_STOP_PCT] = nextStop
+            }
         }
     }
 
@@ -264,6 +277,7 @@ class SettingsRepository(private val context: Context) {
     }
 
     suspend fun setOnboardingCompleted(completed: Boolean) {
+        syncPrefs.edit().putBoolean("onboarding_done", completed).apply()
         context.vektorDataStore.edit { it[Keys.ONBOARDING_DONE] = completed }
     }
 

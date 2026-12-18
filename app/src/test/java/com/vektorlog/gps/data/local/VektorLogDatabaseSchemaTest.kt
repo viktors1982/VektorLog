@@ -63,9 +63,22 @@ class VektorLogDatabaseSchemaTest {
                        VALUES (1, 1700000000000, 56.9496, 24.1052, 56.9496, 24.1052, 10.0, 1.5, 90.0, 5.0, 12, 0.0, 'WALKING', 'gps');"""
                 )
 
-                st.executeQuery("SELECT COUNT(*) FROM track_points WHERE trackId = 1").use { rs ->
+                st.executeQuery(
+                    "SELECT trackId, latitude, longitude, speedMps, altitudeM, timestampMs, gradePercent, transportMode, accuracyM FROM track_points WHERE trackId = 1"
+                ).use { rs ->
                     assertTrue(rs.next())
-                    assertEquals(1, rs.getInt(1))
+                    assertEquals(1L, rs.getLong("trackId"))
+                    assertEquals("WALKING", rs.getString("transportMode"))
+                    assertEquals(5.0, rs.getDouble("accuracyM"), 0.01)
+                }
+
+                // Verify clearActiveFlagOnAllTracks query syntax
+                st.execute("UPDATE tracks SET isActive = 1 WHERE id = 1;")
+                st.execute("UPDATE tracks SET isActive = 0, endedAtMs = COALESCE(endedAtMs, 1700000099999) WHERE isActive = 1;")
+                st.executeQuery("SELECT isActive, endedAtMs FROM tracks WHERE id = 1").use { rs ->
+                    assertTrue(rs.next())
+                    assertEquals(0, rs.getInt("isActive"))
+                    assertEquals(1700000099999L, rs.getLong("endedAtMs"))
                 }
 
                 // Deleting parent track MUST cascade delete child track_points

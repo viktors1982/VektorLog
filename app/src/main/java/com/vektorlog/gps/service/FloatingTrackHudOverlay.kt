@@ -1,10 +1,12 @@
 package com.vektorlog.gps.service
 
+import android.annotation.SuppressLint
 import android.content.Context
 import android.graphics.Color
 import android.graphics.PixelFormat
 import android.graphics.drawable.GradientDrawable
-import android.os.Build
+import android.os.Handler
+import android.os.Looper
 import android.provider.Settings
 import android.util.TypedValue
 import android.view.Gravity
@@ -12,6 +14,7 @@ import android.view.MotionEvent
 import android.view.View
 import android.view.WindowManager
 import android.widget.TextView
+import com.vektorlog.gps.R
 import com.vektorlog.gps.data.model.LiveLocationTelemetry
 import com.vektorlog.gps.data.model.UnitSystem
 import com.vektorlog.gps.util.FormatUtils
@@ -23,6 +26,8 @@ import com.vektorlog.gps.util.FormatUtils
 class FloatingTrackHudOverlay(private val context: Context) {
 
     private val windowManager = context.getSystemService(Context.WINDOW_SERVICE) as WindowManager
+    private val mainHandler = Handler(Looper.getMainLooper())
+    @Volatile
     private var hudView: TextView? = null
     private var layoutParams: WindowManager.LayoutParams? = null
     private var isClickThrough = false
@@ -32,6 +37,10 @@ class FloatingTrackHudOverlay(private val context: Context) {
     fun isShowing(): Boolean = hudView != null
 
     fun show(clickThrough: Boolean) {
+        if (Looper.myLooper() != Looper.getMainLooper()) {
+            mainHandler.post { show(clickThrough) }
+            return
+        }
         if (!canDrawOverlays()) return
         if (hudView != null) {
             setClickThrough(clickThrough)
@@ -43,7 +52,7 @@ class FloatingTrackHudOverlay(private val context: Context) {
             setTextColor(Color.parseColor("#00E5FF"))
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
             setPadding(24, 12, 24, 12)
-            text = "VektorLog • GPS..."
+            setText(R.string.hud_waiting_gps)
             background = GradientDrawable().apply {
                 setColor(Color.parseColor("#CC000000"))
                 cornerRadius = 32f
@@ -51,18 +60,11 @@ class FloatingTrackHudOverlay(private val context: Context) {
             }
         }
 
-        val type = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
-        } else {
-            @Suppress("DEPRECATION")
-            WindowManager.LayoutParams.TYPE_PHONE
-        }
-
         val flags = baseFlags(clickThrough)
         val params = WindowManager.LayoutParams(
             WindowManager.LayoutParams.WRAP_CONTENT,
             WindowManager.LayoutParams.WRAP_CONTENT,
-            type,
+            WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
             flags,
             PixelFormat.TRANSLUCENT
         ).apply {
@@ -81,6 +83,10 @@ class FloatingTrackHudOverlay(private val context: Context) {
     }
 
     fun setClickThrough(clickThrough: Boolean) {
+        if (Looper.myLooper() != Looper.getMainLooper()) {
+            mainHandler.post { setClickThrough(clickThrough) }
+            return
+        }
         isClickThrough = clickThrough
         val v = hudView ?: return
         val p = layoutParams ?: return
@@ -98,6 +104,10 @@ class FloatingTrackHudOverlay(private val context: Context) {
     }
 
     fun hide() {
+        if (Looper.myLooper() != Looper.getMainLooper()) {
+            mainHandler.post { hide() }
+            return
+        }
         val v = hudView ?: return
         runCatching { windowManager.removeView(v) }
         hudView = null
@@ -113,12 +123,13 @@ class FloatingTrackHudOverlay(private val context: Context) {
         return f
     }
 
+    @SuppressLint("ClickableViewAccessibility")
     private fun attachDragListener(view: View, params: WindowManager.LayoutParams) {
         var initX = 0
         var initY = 0
         var touchX = 0f
         var touchY = 0f
-        view.setOnTouchListener { _, event ->
+        view.setOnTouchListener { v, event ->
             if (isClickThrough) return@setOnTouchListener false
             when (event.action) {
                 MotionEvent.ACTION_DOWN -> {
@@ -131,7 +142,11 @@ class FloatingTrackHudOverlay(private val context: Context) {
                 MotionEvent.ACTION_MOVE -> {
                     params.x = initX + (event.rawX - touchX).toInt()
                     params.y = initY + (event.rawY - touchY).toInt()
-                    runCatching { windowManager.updateViewLayout(view, params) }
+                    runCatching { windowManager.updateViewLayout(v, params) }
+                    true
+                }
+                MotionEvent.ACTION_UP -> {
+                    v.performClick()
                     true
                 }
                 else -> false

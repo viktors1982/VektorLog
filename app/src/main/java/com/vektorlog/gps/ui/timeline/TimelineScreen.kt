@@ -39,6 +39,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
@@ -58,7 +59,9 @@ import com.vektorlog.gps.domain.TimelineSegment
 import com.vektorlog.gps.domain.TimelineSegmentationEngine
 import com.vektorlog.gps.ui.theme.VektorColors
 import com.vektorlog.gps.util.FormatUtils
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.time.LocalDate
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
@@ -90,8 +93,14 @@ fun TimelineScreen(
         repo.observePointsInRange(dayStartMs, dayEndMs)
     }.collectAsStateWithLifecycle(initialValue = emptyList())
 
-    val dailySegments = remember(dayPoints, savedPlaces) {
-        TimelineSegmentationEngine.segment(dayPoints, savedPlaces)
+    val dailySegments by produceState(
+        initialValue = emptyList<TimelineSegment>(),
+        dayPoints,
+        savedPlaces
+    ) {
+        value = withContext(Dispatchers.Default) {
+            TimelineSegmentationEngine.segment(dayPoints, savedPlaces)
+        }
     }
 
     val filteredTracks = remember(allTracks, searchQuery, filterMode) {

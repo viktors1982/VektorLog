@@ -29,6 +29,7 @@ class BarometerAltitudeEngine(
     private var lastAltitudeM: Double? = null
     private val pressureHistory = ArrayDeque<Pair<Long, Float>>()
 
+    @Synchronized
     fun reset() {
         seaLevelPressureHpa = 1013.25
         calibratedFromGps = false
@@ -37,10 +38,18 @@ class BarometerAltitudeEngine(
         pressureHistory.clear()
     }
 
+    @Synchronized
+    fun seedFromLastAltitude(altitudeM: Double) {
+        if (!altitudeM.isFinite()) return
+        lastAltitudeM = altitudeM
+        lastElevationAnchorM = altitudeM
+    }
+
     /**
      * Standard International Atmosphere hypsometric formula:
      * altitude = 44330 * (1 - (P / P0)^(1 / 5.255))
      */
+    @Synchronized
     fun pressureToAltitudeM(pressureHpa: Float, p0Hpa: Double = seaLevelPressureHpa): Double {
         if (!pressureHpa.isFinite() || pressureHpa <= 100f || p0Hpa <= 100.0) return 0.0
         return 44330.0 * (1.0 - (pressureHpa / p0Hpa).pow(1.0 / 5.255))
@@ -49,6 +58,7 @@ class BarometerAltitudeEngine(
     /**
      * Inverse hypsometric formula to solve sea-level pressure P0 given a known GPS altitude.
      */
+    @Synchronized
     fun calibrateSeaLevelPressure(pressureHpa: Float, gpsAltitudeM: Double): Double {
         if (!pressureHpa.isFinite() || pressureHpa <= 100f || !gpsAltitudeM.isFinite()) {
             return seaLevelPressureHpa
@@ -67,12 +77,17 @@ class BarometerAltitudeEngine(
         return seaLevelPressureHpa
     }
 
+    @Synchronized
     fun recordPressureSample(timestampMs: Long, pressureHpa: Float): PressureTrend {
         if (pressureHpa.isFinite() && pressureHpa in 300f..1100f) {
-            pressureHistory.addLast(timestampMs to pressureHpa)
-            val cutoff = timestampMs - 3 * 3_600_000L // keep 3-hour window
-            while (pressureHistory.size > 2 && pressureHistory.first().first < cutoff) {
-                pressureHistory.removeFirst()
+            val last = pressureHistory.lastOrNull()
+            // Throttle samples to >= 15s spacing so 25Hz Android hardware sensors don't bloat memory
+            if (last == null || timestampMs - last.first >= 15_000L) {
+                pressureHistory.addLast(timestampMs to pressureHpa)
+                val cutoff = timestampMs - 3 * 3_600_000L // keep 3-hour window
+                while (pressureHistory.size > 2 && pressureHistory.first().first < cutoff) {
+                    pressureHistory.removeFirst()
+                }
             }
         }
         if (pressureHistory.size < 2) {
@@ -92,6 +107,7 @@ class BarometerAltitudeEngine(
         )
     }
 
+    @Synchronized
     fun updateElevation(
         gpsAltitudeM: Double,
         verticalAccuracyM: Float?,
@@ -143,6 +159,7 @@ class BarometerAltitudeEngine(
         }
     }
 
+    @Synchronized
     fun currentSeaLevelPressureHpa(): Float = seaLevelPressureHpa.toFloat()
 
     companion object {

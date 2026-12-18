@@ -15,6 +15,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -38,14 +39,17 @@ import com.vektorlog.gps.data.local.WaypointEntity
 import com.vektorlog.gps.data.model.MapOverlayMode
 import com.vektorlog.gps.data.model.MapStyleMode
 import com.vektorlog.gps.data.model.TrackColorMode
+import com.vektorlog.gps.data.model.UnitSystem
 import com.vektorlog.gps.domain.FogOfWarStats
 import com.vektorlog.gps.domain.GeoMath
 import com.vektorlog.gps.domain.GeoPoint
 import com.vektorlog.gps.domain.HeatmapResult
 import com.vektorlog.gps.service.MapTileCacheManager
 import com.vektorlog.gps.ui.theme.VektorColors
+import com.vektorlog.gps.util.FormatUtils
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.util.Locale
 import kotlin.math.ceil
 import kotlin.math.floor
@@ -94,15 +98,18 @@ fun VektorMapCanvas(
     currentBearingDeg: Float = 0f,
     playbackPoint: TrackPointEntity? = null,
     playbackTrackUpToIndex: List<TrackPointEntity>? = null,
+    unitSystem: UnitSystem = UnitSystem.METRIC,
     interactive: Boolean = true
 ) {
     var tileTrigger by remember { mutableIntStateOf(0) }
+    val latestViewport by rememberUpdatedState(viewport)
+    val latestOnViewportChange by rememberUpdatedState(onViewportChange)
     val tileZ = viewport.zoom.roundToInt().coerceIn(2, 18)
+    val centerTile = GeoMath.latLonToTile(viewport.centerLat, viewport.centerLon, tileZ)
 
-    // Pre-fetch visible slippy tiles only when online style is active and opted in
-    LaunchedEffect(mapStyle, onlineTilesAllowed, tileZ, viewport.centerLat, viewport.centerLon) {
+    // Pre-fetch visible slippy tiles keyed by integer tile coords so smooth panning never cancels in-flight downloads
+    LaunchedEffect(mapStyle, onlineTilesAllowed, tileZ, centerTile.x, centerTile.y) {
         if (tileCacheManager != null && mapStyle.requiresNetwork) {
-            val centerTile = GeoMath.latLonToTile(viewport.centerLat, viewport.centerLon, tileZ)
             val maxT = (1 shl tileZ) - 1
             for (dx in -2..2) {
                 for (dy in -2..2) {
@@ -118,7 +125,9 @@ fun VektorMapCanvas(
                                 allowNetworkFetch = onlineTilesAllowed
                             )
                             if (bmp != null) {
-                                tileTrigger++
+                                withContext(Dispatchers.Main) {
+                                    tileTrigger++
+                                }
                             }
                         }
                     }
@@ -146,16 +155,25 @@ fun VektorMapCanvas(
                 .then(
                     if (interactive) {
                         Modifier
-                            .pointerInput(viewport) {
-                                detectTransformGestures { _, pan, zoomChange, _ ->
-                                    val newZoom = (viewport.zoom + ln(zoomChange.toDouble()) / ln(2.0))
+                            .pointerInput(Unit) {
+                                detectTransformGestures { centroid, pan, zoomChange, _ ->
+                                    val vp = latestViewport
+                                    val oldWorldPx = 256.0 * 2.0.pow(vp.zoom)
+                                    val newZoom = (vp.zoom + ln(zoomChange.toDouble().coerceAtLeast(1e-3)) / ln(2.0))
                                         .coerceIn(2.0, 19.5)
-                                    val worldPx = 256.0 * 2.0.pow(viewport.zoom)
-                                    val centerNorm = GeoMath.latLonToNormalized(viewport.centerLat, viewport.centerLon)
-                                    val newNx = (centerNorm.x - pan.x / worldPx).coerceIn(0.0, 1.0)
-                                    val newNy = (centerNorm.y - pan.y / worldPx).coerceIn(0.0, 1.0)
+                                    val newWorldPx = 256.0 * 2.0.pow(newZoom)
+
+                                    val centerNorm = GeoMath.latLonToNormalized(vp.centerLat, vp.centerLon)
+                                    val dxFromCenter = centroid.x - size.width / 2.0
+                                    val dyFromCenter = centroid.y - size.height / 2.0
+
+                                    // Anchor zoom around pinch centroid and apply pan delta
+                                    val anchorNx = centerNorm.x + dxFromCenter / oldWorldPx
+                                    val anchorNy = centerNorm.y + dyFromCenter / oldWorldPx
+                                    val newNx = (anchorNx - (dxFromCenter + pan.x) / newWorldPx).coerceIn(0.0, 1.0)
+                                    val newNy = (anchorNy - (dyFromCenter + pan.y) / newWorldPx).coerceIn(0.0, 1.0)
                                     val newCenter = GeoMath.normalizedToLatLon(newNx, newNy)
-                                    onViewportChange(
+                                    latestOnViewportChange(
                                         MapViewportState(
                                             centerLat = newCenter.latitude,
                                             centerLon = newCenter.longitude,
@@ -164,11 +182,27 @@ fun VektorMapCanvas(
                                     )
                                 }
                             }
-                            .pointerInput(viewport) {
+                            .pointerInput(Unit) {
                                 detectTapGestures(
-                                    onDoubleTap = {
-                                        onViewportChange(
-                                            viewport.copy(zoom = (viewport.zoom + 1.25).coerceAtMost(19.5))
+                                    onDoubleTap = { tapOffset ->
+                                        val vp = latestViewport
+                                        val oldWorldPx = 256.0 * 2.0.pow(vp.zoom)
+                                        val newZoom = (vp.zoom + 1.25).coerceAtMost(19.5)
+                                        val newWorldPx = 256.0 * 2.0.pow(newZoom)
+                                        val centerNorm = GeoMath.latLonToNormalized(vp.centerLat, vp.centerLon)
+                                        val dx = tapOffset.x - size.width / 2.0
+                                        val dy = tapOffset.y - size.height / 2.0
+                                        val tapNx = centerNorm.x + dx / oldWorldPx
+                                        val tapNy = centerNorm.y + dy / oldWorldPx
+                                        val newNx = (tapNx - dx / newWorldPx).coerceIn(0.0, 1.0)
+                                        val newNy = (tapNy - dy / newWorldPx).coerceIn(0.0, 1.0)
+                                        val newCenter = GeoMath.normalizedToLatLon(newNx, newNy)
+                                        latestOnViewportChange(
+                                            MapViewportState(
+                                                centerLat = newCenter.latitude,
+                                                centerLon = newCenter.longitude,
+                                                zoom = newZoom
+                                            )
                                         )
                                     }
                                 )
@@ -278,7 +312,7 @@ fun VektorMapCanvas(
                     val (minAlt, maxAlt) = allAltitudes
                     for (pts in trackSegments) {
                         if (pts.size < 2) continue
-                        // Draw glowing underlay
+                        // Draw glowing underlay (always include final point so end marker stays attached)
                         val glowPath = Path()
                         var started = false
                         val step = (pts.size / 1500).coerceAtLeast(1)
@@ -292,7 +326,7 @@ fun VektorMapCanvas(
                             } else {
                                 glowPath.lineTo(p.x, p.y)
                             }
-                            idx += step
+                            idx = if (idx < pts.lastIndex && idx + step >= pts.size) pts.lastIndex else idx + step
                         }
                         drawPath(
                             path = glowPath,
@@ -300,9 +334,9 @@ fun VektorMapCanvas(
                             style = Stroke(width = 11f, cap = StrokeCap.Round, join = StrokeJoin.Round)
                         )
 
-                        // Color-coded segments
+                        // Color-coded segments (always reaching final vertex)
                         var prev = toScreen(pts[0].latitude, pts[0].longitude)
-                        idx = step
+                        idx = step.coerceAtMost(pts.lastIndex)
                         while (idx < pts.size) {
                             val pt = pts[idx]
                             val cur = toScreen(pt.latitude, pt.longitude)
@@ -322,7 +356,7 @@ fun VektorMapCanvas(
                                 cap = StrokeCap.Round
                             )
                             prev = cur
-                            idx += step
+                            idx = if (idx < pts.lastIndex && idx + step >= pts.size) pts.lastIndex else idx + step
                         }
 
                         // Start & end markers
@@ -462,14 +496,10 @@ fun VektorMapCanvas(
             }
         }
 
-        // Scale bar overlay (bottom-left)
+        // Scale bar overlay (bottom-left) respecting user's UnitSystem
         val mpp = GeoMath.metersPerPixel(viewport.centerLat, viewport.zoom)
-        val scaleMeters = (mpp * 90.0).roundToInt().coerceAtLeast(1)
-        val scaleText = if (scaleMeters >= 1000) {
-            String.format(Locale.US, "%.1f km", scaleMeters / 1000.0)
-        } else {
-            "$scaleMeters m"
-        }
+        val scaleMeters = (mpp * 90.0).coerceAtLeast(1.0)
+        val scaleText = FormatUtils.formatDistance(scaleMeters, unitSystem)
         Text(
             text = "Z${String.format(Locale.US, "%.1f", viewport.zoom)} • $scaleText",
             color = Color(0xFFCCE6F4),

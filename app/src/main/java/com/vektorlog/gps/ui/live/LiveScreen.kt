@@ -1,7 +1,6 @@
 package com.vektorlog.gps.ui.live
 
 import android.Manifest
-import android.content.pm.PackageManager
 import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -47,6 +46,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -59,11 +59,14 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.core.content.ContextCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.vektorlog.gps.R
 import com.vektorlog.gps.VektorLogContainer
@@ -90,6 +93,8 @@ fun LiveScreen(
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
+    val view = LocalView.current
+    val lifecycleOwner = LocalLifecycleOwner.current
     val scope = rememberCoroutineScope()
     val repo = container.trackingRepository
 
@@ -102,11 +107,35 @@ fun LiveScreen(
     val latestParking by repo.latestParkingWaypointFlow.collectAsStateWithLifecycle(initialValue = null)
     val savedPlaces by repo.allPlacesFlow.collectAsStateWithLifecycle(initialValue = emptyList())
 
+    // Wire Settings -> Keep Screen On while viewing Live Telemetry cockpit
+    DisposableEffect(view, settings.keepScreenOnLive) {
+        view.keepScreenOn = settings.keepScreenOnLive
+        onDispose { view.keepScreenOn = false }
+    }
+
     var hasLocationPerm by remember {
-        mutableStateOf(
-            ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_FINE_LOCATION) ==
-                PackageManager.PERMISSION_GRANTED
-        )
+        mutableStateOf(LocationTrackerService.hasLocationPermission(context))
+    }
+
+    // Re-check location permission when returning from Android System Settings
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                hasLocationPerm = LocationTrackerService.hasLocationPermission(context)
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
+    val requiredPermissions = remember {
+        buildList {
+            add(Manifest.permission.ACCESS_FINE_LOCATION)
+            add(Manifest.permission.ACCESS_COARSE_LOCATION)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                add(Manifest.permission.POST_NOTIFICATIONS)
+            }
+        }.toTypedArray()
     }
 
     val permissionLauncher = rememberLauncherForActivityResult(
@@ -203,14 +232,7 @@ fun LiveScreen(
                             style = MaterialTheme.typography.bodyMedium
                         )
                         Button(onClick = {
-                            val perms = buildList {
-                                add(Manifest.permission.ACCESS_FINE_LOCATION)
-                                add(Manifest.permission.ACCESS_COARSE_LOCATION)
-                                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                                    add(Manifest.permission.POST_NOTIFICATIONS)
-                                }
-                            }.toTypedArray()
-                            permissionLauncher.launch(perms)
+                            permissionLauncher.launch(requiredPermissions)
                         }) {
                             Text(stringResource(R.string.live_grant_permission))
                         }
@@ -311,12 +333,7 @@ fun LiveScreen(
                                         if (hasLocationPerm) {
                                             LocationTrackerService.start(context)
                                         } else {
-                                            permissionLauncher.launch(
-                                                arrayOf(
-                                                    Manifest.permission.ACCESS_FINE_LOCATION,
-                                                    Manifest.permission.ACCESS_COARSE_LOCATION
-                                                )
-                                            )
+                                            permissionLauncher.launch(requiredPermissions)
                                         }
                                     },
                                     modifier = Modifier.weight(1f),
@@ -390,16 +407,30 @@ fun LiveScreen(
                         }
                         OutlinedButton(
                             onClick = {
+                                val lat: Double?
+                                val lon: Double?
+                                val alt: Double
                                 if (telemetry.hasFix) {
+                                    lat = telemetry.latitude
+                                    lon = telemetry.longitude
+                                    alt = telemetry.altitudeM
+                                } else {
+                                    val last = LocationTrackerService.getBestLastKnownLocation(context)
+                                    lat = last?.latitude
+                                    lon = last?.longitude
+                                    alt = last?.altitude ?: 0.0
+                                }
+                                if (lat != null && lon != null) {
                                     scope.launch {
                                         repo.addWaypoint(
-                                            latitude = telemetry.latitude,
-                                            longitude = telemetry.longitude,
-                                            altitudeM = telemetry.altitudeM,
+                                            latitude = lat,
+                                            longitude = lon,
+                                            altitudeM = alt,
                                             title = context.getString(R.string.waypoint_parked_car),
                                             category = WaypointCategory.PARKING
                                         )
                                     }
+                                    backtrackModeIdx = 1
                                 }
                             },
                             modifier = Modifier.weight(1f)
@@ -426,7 +457,8 @@ fun LiveScreen(
                     TrackingProfile.SPORT to "Sport 2s",
                     TrackingProfile.BALANCED_SMART to "Smart 5s",
                     TrackingProfile.BATTERY_SAVER to "Saver 15s",
-                    TrackingProfile.TIMELINE_PASSIVE to "Timeline 30s"
+                    TrackingProfile.TIMELINE_PASSIVE to "Timeline 30s",
+                    TrackingProfile.CUSTOM to "Custom (${settings.customIntervalMs / 1000}s)"
                 )
                 profiles.forEach { (prof, label) ->
                     FilterChip(
@@ -526,6 +558,7 @@ fun LiveScreen(
                         currentLocation = if (telemetry.hasFix) GeoPoint(telemetry.latitude, telemetry.longitude) else null,
                         currentAccuracyM = telemetry.accuracyM,
                         currentBearingDeg = telemetry.bearingDeg,
+                        unitSystem = settings.unitSystem,
                         interactive = false,
                         modifier = Modifier.fillMaxSize()
                     )

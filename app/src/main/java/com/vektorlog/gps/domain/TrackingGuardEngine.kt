@@ -56,12 +56,16 @@ class TrackingGuardEngine {
             lastMovingPointMs = timestampMs
             currentlyAutoPaused = false
         } else {
-            if (stationarySinceMs == null) {
-                stationarySinceMs = timestampMs
-            }
-            val stillDurationMs = timestampMs - (stationarySinceMs ?: timestampMs)
-            if (autoPauseEnabled && stillDurationMs >= autoPauseDelaySec * 1_000L) {
-                currentlyAutoPaused = true
+            if (!autoPauseEnabled) {
+                currentlyAutoPaused = false
+            } else {
+                if (stationarySinceMs == null) {
+                    stationarySinceMs = timestampMs
+                }
+                val stillDurationMs = timestampMs - (stationarySinceMs ?: timestampMs)
+                if (stillDurationMs >= autoPauseDelaySec * 1_000L) {
+                    currentlyAutoPaused = true
+                }
             }
         }
 

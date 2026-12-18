@@ -30,6 +30,7 @@ import androidx.glance.text.Text
 import androidx.glance.text.TextStyle
 import androidx.glance.unit.ColorProvider
 import com.vektorlog.gps.MainActivity
+import com.vektorlog.gps.R
 import com.vektorlog.gps.VektorLogApp
 import com.vektorlog.gps.data.model.TrackingState
 import com.vektorlog.gps.data.model.UnitSystem
@@ -65,6 +66,19 @@ class VektorLogGlanceWidget : GlanceAppWidget() {
         val telemetry = repo?.liveTelemetry?.value
         val sats = repo?.gnssSnapshot?.value?.usedInFix ?: 0
 
+        val stateText = when (state) {
+            TrackingState.RECORDING -> context.getString(R.string.status_recording)
+            TrackingState.PAUSED -> context.getString(R.string.status_paused)
+            TrackingState.AUTO_PAUSED -> context.getString(R.string.status_auto_paused)
+            TrackingState.IDLE -> context.getString(R.string.status_ready)
+        }
+        val toggleLabel = when (state) {
+            TrackingState.RECORDING, TrackingState.AUTO_PAUSED -> context.getString(R.string.action_pause).uppercase()
+            TrackingState.PAUSED -> context.getString(R.string.action_resume).uppercase()
+            TrackingState.IDLE -> context.getString(R.string.action_start).uppercase()
+        }
+        val pinLabel = context.getString(R.string.action_pin).uppercase()
+
         provideContent {
             val bg = ColorProvider(Color(0xFF060B10))
             val accent = ColorProvider(Color(0xFF00E5FF))
@@ -90,7 +104,7 @@ class VektorLogGlanceWidget : GlanceAppWidget() {
                     )
                     Spacer(modifier = GlanceModifier.defaultWeight())
                     Text(
-                        text = state.name,
+                        text = stateText,
                         style = TextStyle(
                             color = if (state == TrackingState.RECORDING) green else muted,
                             fontSize = 11.sp,
@@ -114,7 +128,7 @@ class VektorLogGlanceWidget : GlanceAppWidget() {
                     }
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Text(
-                            text = if (state == TrackingState.RECORDING) "PAUSE" else "REC",
+                            text = toggleLabel,
                             modifier = GlanceModifier
                                 .background(ColorProvider(Color(0xFF122636)))
                                 .padding(horizontal = 10.dp, vertical = 6.dp)
@@ -123,7 +137,7 @@ class VektorLogGlanceWidget : GlanceAppWidget() {
                         )
                         Spacer(modifier = GlanceModifier.width(6.dp))
                         Text(
-                            text = "PIN",
+                            text = pinLabel,
                             modifier = GlanceModifier
                                 .background(ColorProvider(Color(0xFF122636)))
                                 .padding(horizontal = 10.dp, vertical = 6.dp)

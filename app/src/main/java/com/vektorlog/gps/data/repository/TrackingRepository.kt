@@ -111,7 +111,11 @@ class TrackingRepository(
             profileName = profileName,
             batteryStartPct = batteryPercent
         )
-        val id = trackDao.insertTrack(entity)
+        val id = database.withTransaction {
+            // Finalize any lingering zombie active tracks so watchdog never loops on stale sessions
+            trackDao.clearActiveFlagOnAllTracks(now)
+            trackDao.insertTrack(entity)
+        }
         val saved = entity.copy(id = id)
         _activeTrackPoints.value = emptyList()
         settingsRepository.setTrackingInterrupted(false, id)
@@ -340,6 +344,15 @@ class TrackingRepository(
             )
             trackDao.insertPoints(secondHalf.map { it.copy(id = 0L, trackId = secondId) })
             trackDao.updateTrack(secondWithId)
+
+            // Reassign waypoints belonging to the second half's time window
+            val splitTs = secondHalf.first().timestampMs
+            val trackWaypoints = waypointDao.getWaypointsForTrack(track.id)
+            for (w in trackWaypoints) {
+                if (w.timestampMs >= splitTs) {
+                    waypointDao.updateWaypoint(w.copy(trackId = secondId))
+                }
+            }
             newTrackId = secondId
         }
         return newTrackId
@@ -350,6 +363,7 @@ class TrackingRepository(
         val tracks = trackIds.mapNotNull { trackDao.getTrackById(it) }.sortedBy { it.startedAtMs }
         if (tracks.size < 2) return null
         val pointLists = tracks.map { trackDao.getPointsForTrack(it.id) }
+        val sourceWaypoints = tracks.flatMap { waypointDao.getWaypointsForTrack(it.id) }
 
         var newId: Long? = null
         database.withTransaction {
@@ -363,6 +377,9 @@ class TrackingRepository(
             val id = trackDao.insertTrack(base)
             val mergedPts = TrackEditorEngine.mergePoints(pointLists, id)
             trackDao.insertPoints(mergedPts)
+            if (sourceWaypoints.isNotEmpty()) {
+                waypointDao.insertWaypoints(sourceWaypoints.map { it.copy(id = 0L, trackId = id) })
+            }
             trackDao.updateTrack(TrackEditorEngine.recomputeTrackMetadata(base.copy(id = id), mergedPts))
             newId = id
         }
@@ -407,15 +424,24 @@ class TrackingRepository(
             return result
         }
         database.withTransaction {
-            var firstInsertedTrackId: Long? = null
+            val insertedTrackIds = ArrayList<Long>(result.tracks.size)
             for (bundle in result.tracks) {
                 val id = trackDao.insertTrack(bundle.track.copy(id = 0L, isActive = false))
-                if (firstInsertedTrackId == null) firstInsertedTrackId = id
+                insertedTrackIds.add(id)
                 trackDao.insertPoints(bundle.points.map { it.copy(id = 0L, trackId = id) })
             }
             if (result.waypoints.isNotEmpty()) {
+                val isBackup = result.sourceFormat == "VEKTORLOG_JSON"
+                val singleTrackId = if (!isBackup && insertedTrackIds.size == 1) insertedTrackIds.first() else null
                 waypointDao.insertWaypoints(
-                    result.waypoints.map { it.copy(id = 0L, trackId = it.trackId ?: firstInsertedTrackId) }
+                    result.waypoints.mapIndexed { idx, wpt ->
+                        val mappedTrackId = if (isBackup) {
+                            result.waypointTrackIndexMap[idx]?.let { insertedTrackIds.getOrNull(it) }
+                        } else {
+                            singleTrackId
+                        }
+                        wpt.copy(id = 0L, trackId = mappedTrackId)
+                    }
                 )
             }
             for (place in result.places) {

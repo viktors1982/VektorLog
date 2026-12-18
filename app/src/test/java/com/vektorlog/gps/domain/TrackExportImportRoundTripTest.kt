@@ -66,6 +66,8 @@ class TrackExportImportRoundTripTest {
         val fromKml = TrackImporter.importAuto(kml.content)
         assertEquals("KML", fromKml.sourceFormat)
         assertEquals(3, fromKml.tracks.first().points.size)
+        assertEquals(1, fromKml.waypoints.size)
+        assertEquals("Coffee Stop", fromKml.waypoints.first().title)
 
         val geo = TrackExporter.exportGeoJson(sampleTrack, samplePoints, sampleWaypoints, redactPrivacyZones = false)
         val fromGeo = TrackImporter.importAuto(geo.content)

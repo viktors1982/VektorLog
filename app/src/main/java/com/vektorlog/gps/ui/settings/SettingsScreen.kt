@@ -37,8 +37,11 @@ import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -53,11 +56,15 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.vektorlog.gps.R
 import com.vektorlog.gps.VektorLogContainer
 import com.vektorlog.gps.data.model.AppThemeMode
 import com.vektorlog.gps.data.model.CoordinateFormat
+import com.vektorlog.gps.data.model.TrackingProfile
 import com.vektorlog.gps.data.model.UnitSystem
 import com.vektorlog.gps.data.prefs.VektorLogSettings
 import com.vektorlog.gps.ui.theme.VektorColors
@@ -74,6 +81,7 @@ fun SettingsScreen(
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
     val scope = rememberCoroutineScope()
     val snackbarHostState = remember { SnackbarHostState() }
     val settingsRepo = container.settingsRepository
@@ -82,8 +90,34 @@ fun SettingsScreen(
 
     var currentLanguage by remember { mutableStateOf(AppLocaleManager.getCurrentLanguage(context)) }
     var tileCacheBytes by remember { mutableLongStateOf(0L) }
+    var diagRefreshTick by remember { mutableIntStateOf(0) }
 
-    LaunchedEffect(Unit) {
+    // Local slider state to prevent spamming DataStore on every drag pixel
+    var customIntervalSliderSec by remember(settings.customIntervalMs) {
+        mutableFloatStateOf((settings.customIntervalMs / 1000L).toFloat().coerceIn(1f, 60f))
+    }
+    var customMinDistSliderM by remember(settings.customMinDistanceM) {
+        mutableFloatStateOf(settings.customMinDistanceM.coerceIn(0f, 100f))
+    }
+    var maxAccSliderM by remember(settings.maxAccuracyMeters) {
+        mutableFloatStateOf(settings.maxAccuracyMeters.coerceIn(10f, 150f))
+    }
+    var autoSplitSliderMin by remember(settings.autoSplitGapMinutes) {
+        mutableFloatStateOf(settings.autoSplitGapMinutes.toFloat().coerceIn(0f, 120f))
+    }
+
+    // Re-read OS permissions / battery exemption / overlay grant whenever returning from Android Settings
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                diagRefreshTick++
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
+    LaunchedEffect(diagRefreshTick) {
         tileCacheBytes = container.mapTileCacheManager.cacheSizeBytes()
     }
 
@@ -105,7 +139,7 @@ fun SettingsScreen(
             val result = withContext(Dispatchers.IO) {
                 trackingRepo.importContent(content, uri.lastPathSegment ?: "Imported Track")
             }
-            val msg = if (result.tracks.isEmpty() && result.waypoints.isEmpty()) {
+            val msg = if (result.tracks.isEmpty() && result.waypoints.isEmpty() && result.places.isEmpty()) {
                 "Import (${result.sourceFormat}): ${result.warnings.joinToString()}"
             } else {
                 "Imported ${result.tracks.size} tracks, ${result.waypoints.size} pins, ${result.places.size} places (${result.sourceFormat})"
@@ -114,15 +148,23 @@ fun SettingsScreen(
         }
     }
 
-    val fineGranted = ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_FINE_LOCATION) ==
-        PackageManager.PERMISSION_GRANTED
-    val bgGranted = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-        ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_BACKGROUND_LOCATION) ==
+    val fineGranted = remember(diagRefreshTick) {
+        ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_FINE_LOCATION) ==
             PackageManager.PERMISSION_GRANTED
-    } else true
-    val pm = context.getSystemService(Context.POWER_SERVICE) as PowerManager
-    val batteryExempt = pm.isIgnoringBatteryOptimizations(context.packageName)
-    val overlayGranted = Settings.canDrawOverlays(context)
+    }
+    val bgGranted = remember(diagRefreshTick) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_BACKGROUND_LOCATION) ==
+                PackageManager.PERMISSION_GRANTED
+        } else true
+    }
+    val batteryExempt = remember(diagRefreshTick) {
+        val pm = context.getSystemService(Context.POWER_SERVICE) as PowerManager
+        pm.isIgnoringBatteryOptimizations(context.packageName)
+    }
+    val overlayGranted = remember(diagRefreshTick) {
+        Settings.canDrawOverlays(context)
+    }
 
     Scaffold(
         modifier = modifier,
@@ -144,7 +186,98 @@ fun SettingsScreen(
                 )
             }
 
-            // 1. Signal Filtering & Sensors
+            // 1. GPS Engine & Custom Profile Tuning
+            item {
+                SettingsCard(title = stringResource(R.string.settings_section_tracking)) {
+                    Row(
+                        modifier = Modifier.horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        val profileLabels = listOf(
+                            TrackingProfile.ULTRA_PRECISION to "Ultra 1s",
+                            TrackingProfile.SPORT to "Sport 2s",
+                            TrackingProfile.BALANCED_SMART to "Smart 5s",
+                            TrackingProfile.BATTERY_SAVER to "Saver 15s",
+                            TrackingProfile.TIMELINE_PASSIVE to "Timeline 30s",
+                            TrackingProfile.CUSTOM to "Custom"
+                        )
+                        profileLabels.forEach { (prof, label) ->
+                            FilterChip(
+                                selected = settings.trackingProfile == prof,
+                                onClick = { scope.launch { settingsRepo.setTrackingProfile(prof) } },
+                                label = { Text(label, fontSize = 11.sp) }
+                            )
+                        }
+                    }
+                    Text(
+                        text = "Active: ${settings.effectiveIntervalMs() / 1000L}s • Min ${settings.effectiveMinDistanceM().toInt()}m • Max Acc ±${settings.effectiveMaxAccuracyM().toInt()}m",
+                        fontSize = 11.sp,
+                        color = VektorColors.Emerald
+                    )
+                    Text(
+                        text = "Custom Interval: ${customIntervalSliderSec.toInt()} s",
+                        fontSize = 12.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Slider(
+                        value = customIntervalSliderSec,
+                        onValueChange = { customIntervalSliderSec = it },
+                        onValueChangeFinished = {
+                            scope.launch {
+                                settingsRepo.setCustomTrackingParams(
+                                    customIntervalSliderSec.toLong() * 1000L,
+                                    customMinDistSliderM,
+                                    maxAccSliderM
+                                )
+                                settingsRepo.setTrackingProfile(TrackingProfile.CUSTOM)
+                            }
+                        },
+                        valueRange = 1f..60f
+                    )
+                    Text(
+                        text = "Custom Min Distance: ${customMinDistSliderM.toInt()} m",
+                        fontSize = 12.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Slider(
+                        value = customMinDistSliderM,
+                        onValueChange = { customMinDistSliderM = it },
+                        onValueChangeFinished = {
+                            scope.launch {
+                                settingsRepo.setCustomTrackingParams(
+                                    customIntervalSliderSec.toLong() * 1000L,
+                                    customMinDistSliderM,
+                                    maxAccSliderM
+                                )
+                                settingsRepo.setTrackingProfile(TrackingProfile.CUSTOM)
+                            }
+                        },
+                        valueRange = 0f..100f
+                    )
+                    Text(
+                        text = "Custom Max Accuracy Gate: ±${maxAccSliderM.toInt()} m",
+                        fontSize = 12.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Slider(
+                        value = maxAccSliderM,
+                        onValueChange = { maxAccSliderM = it },
+                        onValueChangeFinished = {
+                            scope.launch {
+                                settingsRepo.setCustomTrackingParams(
+                                    customIntervalSliderSec.toLong() * 1000L,
+                                    customMinDistSliderM,
+                                    maxAccSliderM
+                                )
+                                settingsRepo.setTrackingProfile(TrackingProfile.CUSTOM)
+                            }
+                        },
+                        valueRange = 10f..150f
+                    )
+                }
+            }
+
+            // 2. Signal Filtering & Sensors
             item {
                 SettingsCard(title = stringResource(R.string.settings_section_filtering)) {
                     ToggleRow(
@@ -165,28 +298,10 @@ fun SettingsScreen(
                         checked = settings.barometerFusionEnabled,
                         onCheckedChange = { scope.launch { settingsRepo.setBarometerFusionEnabled(it) } }
                     )
-                    Text(
-                        text = "Max Accuracy Gate: ${settings.maxAccuracyMeters.toInt()} m",
-                        fontSize = 12.sp,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                    Slider(
-                        value = settings.maxAccuracyMeters,
-                        onValueChange = {
-                            scope.launch {
-                                settingsRepo.setCustomTrackingParams(
-                                    settings.customIntervalMs,
-                                    settings.customMinDistanceM,
-                                    it
-                                )
-                            }
-                        },
-                        valueRange = 10f..150f
-                    )
                 }
             }
 
-            // 2. Auto-Pause, Auto-Split & Battery Guard
+            // 3. Auto-Pause, Auto-Split & Battery Guard
             item {
                 SettingsCard(title = stringResource(R.string.settings_section_automation)) {
                     ToggleRow(
@@ -214,13 +329,16 @@ fun SettingsScreen(
                         onCheckedChange = { scope.launch { settingsRepo.setAutoResumeAfterBoot(it) } }
                     )
                     Text(
-                        text = "Auto-Split Idle Gap: ${if (settings.autoSplitGapMinutes == 0) "Off" else "${settings.autoSplitGapMinutes} min"}",
+                        text = "Auto-Split Idle Gap: ${if (autoSplitSliderMin.toInt() == 0) "Off" else "${autoSplitSliderMin.toInt()} min"}",
                         fontSize = 12.sp,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                     Slider(
-                        value = settings.autoSplitGapMinutes.toFloat(),
-                        onValueChange = { scope.launch { settingsRepo.setAutoSplitGapMinutes(it.toInt()) } },
+                        value = autoSplitSliderMin,
+                        onValueChange = { autoSplitSliderMin = it },
+                        onValueChangeFinished = {
+                            scope.launch { settingsRepo.setAutoSplitGapMinutes(autoSplitSliderMin.toInt()) }
+                        },
                         valueRange = 0f..120f
                     )
                 }
@@ -319,6 +437,12 @@ fun SettingsScreen(
                         }
                     }
 
+                    ToggleRow(
+                        title = stringResource(R.string.settings_keep_screen_on),
+                        subtitle = stringResource(R.string.settings_keep_screen_on_desc),
+                        checked = settings.keepScreenOnLive,
+                        onCheckedChange = { scope.launch { settingsRepo.setKeepScreenOnLive(it) } }
+                    )
                     Text("Language / Valoda", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         listOf(
@@ -342,6 +466,25 @@ fun SettingsScreen(
             // 5. Universal Import (GPX / KML / GeoJSON / VektorLog JSON / Google Maps Timeline) & Backup
             item {
                 SettingsCard(title = stringResource(R.string.settings_section_data)) {
+                    Text(
+                        text = stringResource(R.string.settings_retention_title),
+                        fontSize = 12.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        listOf(
+                            0 to stringResource(R.string.settings_retention_forever),
+                            30 to "30d",
+                            90 to "90d",
+                            365 to "365d"
+                        ).forEach { (days, label) ->
+                            FilterChip(
+                                selected = settings.retentionDays == days,
+                                onClick = { scope.launch { settingsRepo.setRetentionDays(days) } },
+                                label = { Text(label, fontSize = 11.sp) }
+                            )
+                        }
+                    }
                     Button(
                         onClick = { importLauncher.launch(arrayOf("*/*")) },
                         modifier = Modifier.fillMaxWidth()

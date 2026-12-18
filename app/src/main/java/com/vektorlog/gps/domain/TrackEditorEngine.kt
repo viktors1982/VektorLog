@@ -76,19 +76,30 @@ object TrackEditorEngine {
     ): List<TrackPointEntity> {
         if (points.size <= 2) return points
         val sorted = points.sortedBy { it.timestampMs }
-        val result = ArrayList<TrackPointEntity>(sorted.size)
+        val accFiltered = sorted.filter { it.accuracyM <= 0f || it.accuracyM <= maxAccuracyMeters }
+        if (accFiltered.size < 2) return sorted
 
-        for (p in sorted) {
-            if (p.accuracyM > 0f && p.accuracyM > maxAccuracyMeters) continue
-            if (result.isEmpty()) {
-                result.add(p)
-                continue
-            }
+        fun isPlausibleTransition(a: TrackPointEntity, b: TrackPointEntity): Boolean {
+            val dtSec = ((b.timestampMs - a.timestampMs) / 1000.0).coerceAtLeast(0.5)
+            val dist = GeoMath.distanceMeters(a.latitude, a.longitude, b.latitude, b.longitude)
+            return (dist / dtSec) <= maxSpeedMps.toDouble() || dist < 40.0
+        }
+
+        // Skip leading cold-start glitch spike(s) if the next pair of points is mutually consistent
+        var startIdx = 0
+        while (startIdx + 2 < accFiltered.size &&
+            !isPlausibleTransition(accFiltered[startIdx], accFiltered[startIdx + 1]) &&
+            isPlausibleTransition(accFiltered[startIdx + 1], accFiltered[startIdx + 2])
+        ) {
+            startIdx++
+        }
+
+        val result = ArrayList<TrackPointEntity>(accFiltered.size - startIdx)
+        result.add(accFiltered[startIdx])
+        for (i in (startIdx + 1) until accFiltered.size) {
+            val p = accFiltered[i]
             val prev = result.last()
-            val dtSec = ((p.timestampMs - prev.timestampMs) / 1000.0).coerceAtLeast(0.5)
-            val dist = GeoMath.distanceMeters(prev.latitude, prev.longitude, p.latitude, p.longitude)
-            val speed = dist / dtSec
-            if (speed <= maxSpeedMps.toDouble() || dist < 40.0) {
+            if (isPlausibleTransition(prev, p)) {
                 result.add(p)
             }
         }

@@ -2,14 +2,19 @@ package com.vektorlog.gps.service
 
 import android.content.ComponentName
 import android.content.Context
+import android.content.Intent
 import android.os.Build
 import android.service.quicksettings.Tile
 import android.service.quicksettings.TileService
+import androidx.core.service.quicksettings.PendingIntentActivityWrapper
+import androidx.core.service.quicksettings.TileServiceCompat
+import com.vektorlog.gps.MainActivity
 import com.vektorlog.gps.R
 import com.vektorlog.gps.VektorLogApp
 import com.vektorlog.gps.data.model.TrackingState
-import com.vektorlog.gps.data.model.UnitSystem
+import com.vektorlog.gps.util.AppShortcutsManager
 import com.vektorlog.gps.util.FormatUtils
+import com.vektorlog.gps.util.ShortcutAction
 
 class VektorLogTileService : TileService() {
 
@@ -23,17 +28,35 @@ class VektorLogTileService : TileService() {
         val app = application as? VektorLogApp ?: return
         val repo = app.container.trackingRepository
         when (repo.trackingState.value) {
-            TrackingState.IDLE -> LocationTrackerService.start(this)
+            TrackingState.IDLE -> {
+                if (!LocationTrackerService.hasLocationPermission(this) ||
+                    !LocationTrackerService.start(this)
+                ) {
+                    openMainActivityForTracking()
+                }
+            }
             TrackingState.RECORDING, TrackingState.AUTO_PAUSED -> LocationTrackerService.pause(this)
             TrackingState.PAUSED -> LocationTrackerService.resume(this)
         }
         refreshTile()
     }
 
+    private fun openMainActivityForTracking() {
+        val intent = Intent(this, MainActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+            putExtra(AppShortcutsManager.EXTRA_SHORTCUT_TARGET, ShortcutAction.START_TRACKING.id)
+        }
+        runCatching {
+            val wrapper = PendingIntentActivityWrapper(this, 4102, intent, 0, false)
+            TileServiceCompat.startActivityAndCollapse(this, wrapper)
+        }
+    }
+
     private fun refreshTile() {
         val tile = qsTile ?: return
         val app = application as? VektorLogApp ?: return
         val repo = app.container.trackingRepository
+        val units = app.container.settingsRepository.getCachedUnitSystem()
         val state = repo.trackingState.value
         val telemetry = repo.liveTelemetry.value
 
@@ -42,7 +65,7 @@ class VektorLogTileService : TileService() {
             TrackingState.RECORDING, TrackingState.AUTO_PAUSED -> {
                 tile.state = Tile.STATE_ACTIVE
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                    tile.subtitle = FormatUtils.formatDistance(telemetry.distanceMeters, UnitSystem.METRIC)
+                    tile.subtitle = FormatUtils.formatDistance(telemetry.distanceMeters, units)
                 }
             }
             TrackingState.PAUSED -> {

@@ -29,6 +29,7 @@
     <string name="status_paused">Pauzēts</string>
     <string name="status_auto_paused">Auto-pauze</string>
     <string name="status_ready">Gatavs</string>
+    <string name="hud_waiting_gps">VektorLog • GPS…</string>
     <string name="geofence_entered">Ieradās</string>
     <string name="geofence_exited">Devās prom</string>
 
@@ -102,10 +103,12 @@
     <string name="track_detail_toolkit">Maršruta rīkkopa</string>
     <string name="track_toolkit_simplify">Vienkāršot (Douglas-Peucker)</string>
     <string name="track_toolkit_outliers">Noņemt GPS lēcienus</string>
-    <string name="track_toolkit_trim">Apgriezt sākumu / beigas (10%)</string>
-    <string name="track_toolkit_split">Sadalīt uz pusēm</string>
+    <string name="track_toolkit_trim">Apgriezt sākumu / beigas</string>
+    <string name="track_toolkit_split">Sadalīt maršrutu</string>
     <string name="track_detail_splits">Distances posmi</string>
     <string name="track_detail_moving_stopped">Kustībā pret apstājies</string>
+    <string name="track_delete_confirm_title">Dzēst maršrutu?</string>
+    <string name="track_delete_confirm_body">Šī darbība neatgriezeniski dzēsīs maršrutu un visus tā GPS punktus.</string>
 
     <!-- Insights & Places -->
     <string name="insights_title">Super-Track Analītika</string>
@@ -133,6 +136,10 @@
     <string name="settings_export_backup">Eksportēt pilnu JSON kopiju</string>
     <string name="settings_clear_tiles">Notīrīt kartes flīžu kešu</string>
     <string name="settings_battery_unrestricted">Baterijas optimizācijas izņēmums</string>
+    <string name="settings_keep_screen_on">Turēt ekrānu ieslēgtu (Šobrīd)</string>
+    <string name="settings_keep_screen_on_desc">Neizslēgt ekrānu, skatoties reāllaika GPS paneli</string>
+    <string name="settings_retention_title">Vēstures glabāšanas ilgums</string>
+    <string name="settings_retention_forever">Mūžīgi</string>
 
     <!-- Onboarding -->
     <string name="onboarding_step1_title">Pārvaldi savu pārvietošanās vēsturi</string>

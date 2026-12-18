@@ -1,6 +1,7 @@
 package com.vektorlog.gps.ui.insights
 
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -12,6 +13,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
@@ -24,6 +26,7 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Checkbox
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
@@ -37,6 +40,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
@@ -52,12 +56,15 @@ import com.vektorlog.gps.VektorLogContainer
 import com.vektorlog.gps.data.model.PlaceCategory
 import com.vektorlog.gps.data.prefs.VektorLogSettings
 import com.vektorlog.gps.domain.FogOfWarEngine
+import com.vektorlog.gps.domain.FogOfWarStats
 import com.vektorlog.gps.domain.TrackAnalyticsEngine
 import com.vektorlog.gps.ui.components.DailyDistanceBarChart
 import com.vektorlog.gps.ui.theme.VektorColors
 import com.vektorlog.gps.util.FormatUtils
 import java.util.Locale
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 @Composable
 fun InsightsScreen(
@@ -75,16 +82,23 @@ fun InsightsScreen(
     val telemetry by repo.liveTelemetry.collectAsStateWithLifecycle()
 
     val lifetime = remember(tracks) { TrackAnalyticsEngine.summarizeLifetime(tracks) }
-    val fog = remember(pointCoords) { FogOfWarEngine.compute(pointCoords) }
+    val fog by produceState(
+        initialValue = FogOfWarStats(FogOfWarEngine.DEFAULT_GRID_ZOOM, emptyList(), 0, 0.0, 1, 0f, "Scout"),
+        pointCoords
+    ) {
+        value = withContext(Dispatchers.Default) { FogOfWarEngine.compute(pointCoords) }
+    }
 
     var showAddPlaceDialog by remember { mutableStateOf(false) }
     var newPlaceName by remember { mutableStateOf("") }
+    var newPlaceCategory by remember { mutableStateOf(PlaceCategory.HOME) }
     var newPlaceLat by remember { mutableStateOf("") }
     var newPlaceLon by remember { mutableStateOf("") }
     var newPlaceRadius by remember { mutableFloatStateOf(150f) }
     var newPlacePrivacy by remember { mutableStateOf(true) }
     var newPlaceNotifyEnter by remember { mutableStateOf(true) }
     var newPlaceNotifyExit by remember { mutableStateOf(false) }
+    var coordValidationError by remember { mutableStateOf(false) }
 
     LazyColumn(
         modifier = modifier.fillMaxSize(),
@@ -248,10 +262,12 @@ fun InsightsScreen(
                         Text(stringResource(R.string.insights_places_title), fontWeight = FontWeight.Bold)
                         OutlinedButton(onClick = {
                             newPlaceName = ""
+                            newPlaceCategory = PlaceCategory.HOME
                             newPlaceLat = if (telemetry.hasFix) String.format(Locale.US, "%.6f", telemetry.latitude) else "56.949600"
                             newPlaceLon = if (telemetry.hasFix) String.format(Locale.US, "%.6f", telemetry.longitude) else "24.105200"
                             newPlaceRadius = 150f
                             newPlacePrivacy = true
+                            coordValidationError = false
                             showAddPlaceDialog = true
                         }) {
                             Icon(Icons.Default.Add, contentDescription = null)
@@ -343,20 +359,47 @@ fun InsightsScreen(
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth()
                     )
+                    Row(
+                        modifier = Modifier.horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        PlaceCategory.entries.forEach { cat ->
+                            FilterChip(
+                                selected = newPlaceCategory == cat,
+                                onClick = { newPlaceCategory = cat },
+                                label = { Text(cat.name.replace('_', ' '), fontSize = 10.sp) }
+                            )
+                        }
+                    }
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         OutlinedTextField(
                             value = newPlaceLat,
-                            onValueChange = { newPlaceLat = it },
+                            onValueChange = {
+                                newPlaceLat = it
+                                coordValidationError = false
+                            },
                             label = { Text("Latitude") },
+                            isError = coordValidationError,
                             singleLine = true,
                             modifier = Modifier.weight(1f)
                         )
                         OutlinedTextField(
                             value = newPlaceLon,
-                            onValueChange = { newPlaceLon = it },
+                            onValueChange = {
+                                newPlaceLon = it
+                                coordValidationError = false
+                            },
                             label = { Text("Longitude") },
+                            isError = coordValidationError,
                             singleLine = true,
                             modifier = Modifier.weight(1f)
+                        )
+                    }
+                    if (coordValidationError) {
+                        Text(
+                            text = "Invalid coordinates: latitude must be -90..90, longitude -180..180",
+                            color = VektorColors.Coral,
+                            fontSize = 11.sp
                         )
                     }
                     Text("Radius: ${newPlaceRadius.toInt()} m", fontSize = 12.sp)
@@ -379,19 +422,21 @@ fun InsightsScreen(
                 TextButton(onClick = {
                     val lat = newPlaceLat.trim().replace(',', '.').toDoubleOrNull()
                     val lon = newPlaceLon.trim().replace(',', '.').toDoubleOrNull()
-                    if (lat != null && lon != null) {
-                        scope.launch {
-                            repo.addSavedPlace(
-                                name = newPlaceName.ifBlank { "Home" },
-                                category = if (newPlacePrivacy) PlaceCategory.HOME else PlaceCategory.FAVORITE,
-                                latitude = lat,
-                                longitude = lon,
-                                radiusMeters = newPlaceRadius,
-                                isPrivacyZone = newPlacePrivacy,
-                                notifyOnEnter = newPlaceNotifyEnter,
-                                notifyOnExit = newPlaceNotifyExit
-                            )
-                        }
+                    if (lat == null || lon == null || lat !in -90.0..90.0 || lon !in -180.0..180.0) {
+                        coordValidationError = true
+                        return@TextButton
+                    }
+                    scope.launch {
+                        repo.addSavedPlace(
+                            name = newPlaceName.ifBlank { newPlaceCategory.name },
+                            category = newPlaceCategory,
+                            latitude = lat,
+                            longitude = lon,
+                            radiusMeters = newPlaceRadius,
+                            isPrivacyZone = newPlacePrivacy,
+                            notifyOnEnter = newPlaceNotifyEnter,
+                            notifyOnExit = newPlaceNotifyExit
+                        )
                     }
                     showAddPlaceDialog = false
                 }) {

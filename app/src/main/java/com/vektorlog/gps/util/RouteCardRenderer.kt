@@ -26,6 +26,40 @@ import java.io.FileOutputStream
  */
 object RouteCardRenderer {
 
+    /**
+     * Returns contiguous visible point segments after Privacy Zone redaction.
+     * Crucially: when [redactPrivacy] is true, points inside privacy zones are NEVER leaked
+     * (even if all points fall inside a privacy zone) and redacted gaps split the polyline
+     * instead of drawing a bridge straight across a private area.
+     */
+    internal fun selectVisibleSegments(
+        points: List<TrackPointEntity>,
+        privacyZones: List<SavedPlaceEntity>,
+        redactPrivacy: Boolean
+    ): List<List<TrackPointEntity>> {
+        if (points.isEmpty()) return emptyList()
+        if (!redactPrivacy) return listOf(points)
+        val activeZones = privacyZones.filter { it.isPrivacyZone }
+        if (activeZones.isEmpty()) return listOf(points)
+
+        val segments = mutableListOf<List<TrackPointEntity>>()
+        var current = mutableListOf<TrackPointEntity>()
+        for (pt in points) {
+            if (PrivacyZoneRedactor.isInsideAnyPrivacyZone(pt.latitude, pt.longitude, activeZones)) {
+                if (current.isNotEmpty()) {
+                    segments.add(current)
+                    current = mutableListOf()
+                }
+            } else {
+                current.add(pt)
+            }
+        }
+        if (current.isNotEmpty()) {
+            segments.add(current)
+        }
+        return segments
+    }
+
     fun renderToFile(
         context: Context,
         track: TrackEntity,
@@ -34,8 +68,8 @@ object RouteCardRenderer {
         redactPrivacy: Boolean,
         unitSystem: UnitSystem
     ): File {
-        val redacted = PrivacyZoneRedactor.redact(points, emptyList(), privacyZones, redactPrivacy).points
-        val drawPoints = if (redacted.size >= 2) redacted else points
+        val visibleSegments = selectVisibleSegments(points, privacyZones, redactPrivacy)
+        val drawPoints = visibleSegments.flatten()
 
         val width = 1080
         val height = 1350
@@ -105,7 +139,7 @@ object RouteCardRenderer {
             canvas.drawLine(mapRect.left, gy, mapRect.right, gy, gridPaint)
         }
 
-        // Draw route polyline fitted into mapRect
+        // Draw route polyline segments fitted into mapRect (never drawing across redacted privacy zones)
         if (drawPoints.size >= 2) {
             val norms = drawPoints.map { GeoMath.latLonToNormalized(it.latitude, it.longitude) }
             val minX = norms.minOf { it.x }
@@ -123,10 +157,14 @@ object RouteCardRenderer {
             val offsetY = mapRect.top + pad + (availH - (spanY * scale).toFloat()) / 2f
 
             val path = Path()
-            norms.forEachIndexed { idx, n ->
-                val px = offsetX + ((n.x - minX) * scale).toFloat()
-                val py = offsetY + ((n.y - minY) * scale).toFloat()
-                if (idx == 0) path.moveTo(px, py) else path.lineTo(px, py)
+            for (seg in visibleSegments) {
+                if (seg.size < 2) continue
+                seg.forEachIndexed { idx, pt ->
+                    val n = GeoMath.latLonToNormalized(pt.latitude, pt.longitude)
+                    val px = offsetX + ((n.x - minX) * scale).toFloat()
+                    val py = offsetY + ((n.y - minY) * scale).toFloat()
+                    if (idx == 0) path.moveTo(px, py) else path.lineTo(px, py)
+                }
             }
 
             // Outer glow
@@ -158,7 +196,7 @@ object RouteCardRenderer {
             }
             canvas.drawPath(path, routePaint)
 
-            // Start & End dots
+            // Start & End dots (of visible redacted route only)
             val firstN = norms.first()
             val lastN = norms.last()
             val sx = offsetX + ((firstN.x - minX) * scale).toFloat()
@@ -169,6 +207,18 @@ object RouteCardRenderer {
             val endDot = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.parseColor("#FF5252") }
             canvas.drawCircle(sx, sy, 14f, startDot)
             canvas.drawCircle(ex, ey, 14f, endDot)
+        } else if (redactPrivacy && privacyZones.any { it.isPrivacyZone } && points.isNotEmpty()) {
+            val shieldPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = Color.parseColor("#8FA3B3")
+                textSize = 32f
+                textAlign = Paint.Align.CENTER
+            }
+            canvas.drawText(
+                "Route Redacted (Inside Privacy Zone)",
+                mapRect.centerX(),
+                mapRect.centerY(),
+                shieldPaint
+            )
         }
 
         // Stats grid (2 rows x 3 columns)

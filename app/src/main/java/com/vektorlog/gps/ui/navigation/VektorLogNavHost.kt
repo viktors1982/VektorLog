@@ -15,6 +15,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
@@ -55,7 +56,10 @@ fun VektorLogNavHost(
     onConsumeShortcutAction: () -> Unit
 ) {
     val context = LocalContext.current
-    val settings by container.settingsRepository.settingsFlow.collectAsStateWithLifecycle(VektorLogSettings())
+    val initialOnboardingDone = remember { container.settingsRepository.getCachedOnboardingCompleted() }
+    val settings by container.settingsRepository.settingsFlow.collectAsStateWithLifecycle(
+        initialValue = VektorLogSettings(onboardingCompleted = initialOnboardingDone)
+    )
 
     if (!settings.onboardingCompleted) {
         OnboardingScreen(container = container, onCompleted = {})
@@ -69,7 +73,9 @@ fun VektorLogNavHost(
     LaunchedEffect(shortcutAction) {
         when (shortcutAction) {
             ShortcutAction.START_TRACKING -> {
-                LocationTrackerService.start(context)
+                if (LocationTrackerService.hasLocationPermission(context)) {
+                    LocationTrackerService.start(context)
+                }
                 navController.navigate(TopTab.LIVE.route) { launchSingleTop = true }
                 onConsumeShortcutAction()
             }

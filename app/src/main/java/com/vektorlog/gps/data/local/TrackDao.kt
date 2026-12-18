@@ -5,6 +5,7 @@ import androidx.room.Insert
 import androidx.room.OnConflictStrategy
 import androidx.room.Query
 import androidx.room.Update
+import com.vektorlog.gps.data.model.TransportMode
 import kotlinx.coroutines.flow.Flow
 
 data class PointCoordProjection(
@@ -13,7 +14,10 @@ data class PointCoordProjection(
     val longitude: Double,
     val speedMps: Float,
     val altitudeM: Double,
-    val timestampMs: Long
+    val timestampMs: Long,
+    val gradePercent: Float = 0f,
+    val transportMode: TransportMode = TransportMode.UNKNOWN,
+    val accuracyM: Float = 0f
 )
 
 @Dao
@@ -39,6 +43,9 @@ interface TrackDao {
 
     @Query("SELECT * FROM tracks WHERE isActive = 1 ORDER BY startedAtMs DESC LIMIT 1")
     suspend fun getActiveTrack(): TrackEntity?
+
+    @Query("UPDATE tracks SET isActive = 0, endedAtMs = COALESCE(endedAtMs, :endedAtMs) WHERE isActive = 1")
+    suspend fun clearActiveFlagOnAllTracks(endedAtMs: Long)
 
     @Query("SELECT * FROM tracks WHERE startedAtMs >= :startMs AND startedAtMs < :endMs ORDER BY startedAtMs DESC")
     fun observeTracksInRange(startMs: Long, endMs: Long): Flow<List<TrackEntity>>
@@ -67,10 +74,10 @@ interface TrackDao {
     @Query("SELECT * FROM track_points WHERE timestampMs >= :startMs AND timestampMs < :endMs ORDER BY timestampMs ASC")
     suspend fun getPointsInRange(startMs: Long, endMs: Long): List<TrackPointEntity>
 
-    @Query("SELECT trackId, latitude, longitude, speedMps, altitudeM, timestampMs FROM track_points ORDER BY timestampMs ASC")
+    @Query("SELECT trackId, latitude, longitude, speedMps, altitudeM, timestampMs, gradePercent, transportMode, accuracyM FROM track_points ORDER BY timestampMs ASC")
     fun observeAllPointCoords(): Flow<List<PointCoordProjection>>
 
-    @Query("SELECT trackId, latitude, longitude, speedMps, altitudeM, timestampMs FROM track_points ORDER BY timestampMs ASC")
+    @Query("SELECT trackId, latitude, longitude, speedMps, altitudeM, timestampMs, gradePercent, transportMode, accuracyM FROM track_points ORDER BY timestampMs ASC")
     suspend fun getAllPointCoords(): List<PointCoordProjection>
 
     @Query("SELECT COUNT(*) FROM track_points")

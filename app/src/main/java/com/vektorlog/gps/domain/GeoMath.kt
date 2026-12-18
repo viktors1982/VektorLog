@@ -67,6 +67,7 @@ object GeoMath {
      * Initial forward bearing in degrees [0, 360).
      */
     fun bearingDegrees(lat1: Double, lon1: Double, lat2: Double, lon2: Double): Float {
+        if (!lat1.isFinite() || !lon1.isFinite() || !lat2.isFinite() || !lon2.isFinite()) return 0f
         if (lat1 == lat2 && lon1 == lon2) return 0f
         val phi1 = Math.toRadians(lat1)
         val phi2 = Math.toRadians(lat2)
@@ -188,6 +189,7 @@ object GeoMath {
     }
 
     fun formatCoordinate(lat: Double, lon: Double, format: CoordinateFormat): String {
+        if (!lat.isFinite() || !lon.isFinite()) return "—"
         val latHem = if (lat >= 0) "N" else "S"
         val lonHem = if (lon >= 0) "E" else "W"
         val absLat = abs(lat)
@@ -196,16 +198,8 @@ object GeoMath {
             CoordinateFormat.DECIMAL_DEGREES ->
                 String.format(Locale.US, "%.6f, %.6f", lat, lon)
             CoordinateFormat.DMS -> {
-                val latD = absLat.toInt()
-                val latMFull = (absLat - latD) * 60.0
-                val latM = latMFull.toInt()
-                val latS = (latMFull - latM) * 60.0
-
-                val lonD = absLon.toInt()
-                val lonMFull = (absLon - lonD) * 60.0
-                val lonM = lonMFull.toInt()
-                val lonS = (lonMFull - lonM) * 60.0
-
+                val (latD, latM, latS) = toDmsComponents(absLat)
+                val (lonD, lonM, lonS) = toDmsComponents(absLon)
                 String.format(
                     Locale.US,
                     "%d°%02d'%04.1f\"%s  %d°%02d'%04.1f\"%s",
@@ -214,10 +208,8 @@ object GeoMath {
                 )
             }
             CoordinateFormat.DDM -> {
-                val latD = absLat.toInt()
-                val latM = (absLat - latD) * 60.0
-                val lonD = absLon.toInt()
-                val lonM = (absLon - lonD) * 60.0
+                val (latD, latM) = toDdmComponents(absLat)
+                val (lonD, lonM) = toDdmComponents(absLon)
                 String.format(
                     Locale.US,
                     "%d°%06.3f'%s  %d°%06.3f'%s",
@@ -226,5 +218,21 @@ object GeoMath {
                 )
             }
         }
+    }
+
+    private fun toDmsComponents(absDeg: Double): Triple<Int, Int, Double> {
+        val totalTenthsSec = kotlin.math.round(absDeg * 36000.0).toLong()
+        val deg = (totalTenthsSec / 36000L).toInt()
+        val remAfterDeg = totalTenthsSec % 36000L
+        val min = (remAfterDeg / 600L).toInt()
+        val sec = (remAfterDeg % 600L) / 10.0
+        return Triple(deg, min, sec)
+    }
+
+    private fun toDdmComponents(absDeg: Double): Pair<Int, Double> {
+        val totalMilliMin = kotlin.math.round(absDeg * 60000.0).toLong()
+        val deg = (totalMilliMin / 60000L).toInt()
+        val min = (totalMilliMin % 60000L) / 1000.0
+        return deg to min
     }
 }

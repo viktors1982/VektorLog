@@ -46,15 +46,22 @@ import com.vektorlog.gps.domain.FilterConfig
 import com.vektorlog.gps.domain.FilterDecision
 import com.vektorlog.gps.domain.GeofenceEngine
 import com.vektorlog.gps.domain.RawGpsFix
+import com.vektorlog.gps.domain.RejectionReason
+import com.vektorlog.gps.domain.TrackAnalyticsEngine
 import com.vektorlog.gps.domain.TrackPointFilter
 import com.vektorlog.gps.domain.TrackingGuardEngine
+import com.vektorlog.gps.util.AppShortcutsManager
 import com.vektorlog.gps.util.FormatUtils
+import com.vektorlog.gps.util.ShortcutAction
 import com.vektorlog.gps.widget.VektorLogGlanceWidget
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import java.util.Locale
 import kotlin.math.max
 
@@ -75,16 +82,23 @@ class LocationTrackerService : LifecycleService(), LocationListener, SensorEvent
     private lateinit var notificationManager: NotificationManager
     private lateinit var floatingHud: FloatingTrackHudOverlay
 
+    private val stateMutex = Mutex()
     private val pointFilter = TrackPointFilter()
     private val barometerEngine = BarometerAltitudeEngine()
     private val guardEngine = TrackingGuardEngine()
     private val geofenceEngine = GeofenceEngine()
 
+    @Volatile
     private var currentSettings: VektorLogSettings = VektorLogSettings()
+    @Volatile
     private var activeTrack: TrackEntity? = null
     private var currentIntervalMs: Long = 5_000L
+    @Volatile
     private var lastBarometerHpa: Float? = null
+    private var lastBaroUiEmitMs: Long = 0L
     private var lastFixTimeMs: Long = 0L
+    private var lastGpsFixTimeMs: Long = 0L
+    @Volatile
     private var isManualPaused: Boolean = false
     private var outlierCount: Int = 0
     private var trackDistanceM: Double = 0.0
@@ -98,6 +112,7 @@ class LocationTrackerService : LifecycleService(), LocationListener, SensorEvent
     private var startAlt: Double? = null
     private var gnssRegistered = false
     private var locationRegistered = false
+    private var isForegroundStarted = false
     private var timerJob: Job? = null
     private var lastMetadataFlushMs: Long = 0L
     private var lastWidgetPushMs: Long = 0L
@@ -119,7 +134,7 @@ class LocationTrackerService : LifecycleService(), LocationListener, SensorEvent
             for (i in 0 until count) {
                 val usedInFix = status.usedInFix(i)
                 val cn0 = status.getCn0DbHz(i)
-                val carrierFreq = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && status.hasCarrierFrequencyHz(i)) {
+                val carrierFreq = if (status.hasCarrierFrequencyHz(i)) {
                     status.getCarrierFrequencyHz(i)
                 } else {
                     null
@@ -201,13 +216,29 @@ class LocationTrackerService : LifecycleService(), LocationListener, SensorEvent
         super.onStartCommand(intent, flags, startId)
         val action = intent?.action ?: ACTION_START
 
-        if (!hasLocationPermission()) {
+        if (action == ACTION_STOP && activeTrack == null && !isForegroundStarted) {
+            repository.setTrackingState(TrackingState.IDLE)
             stopSelf()
             return START_NOT_STICKY
         }
 
-        // Always promote immediately to Foreground Service within Android 14-16 5s SLA
-        startForegroundCompat()
+        if (!hasLocationPermission()) {
+            // Avoid Android 8+ ForegroundServiceDidNotStartInTimeException if invoked via startForegroundService
+            runCatching { startForegroundCompat() }
+            ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
+            isForegroundStarted = false
+            repository.setTrackingState(TrackingState.IDLE)
+            stopSelf()
+            return START_NOT_STICKY
+        }
+
+        // Promote immediately to Foreground Service within Android 14-16 5s SLA
+        val promoted = runCatching { startForegroundCompat() }.isSuccess
+        if (!promoted) {
+            repository.setTrackingState(TrackingState.IDLE)
+            stopSelf()
+            return START_NOT_STICKY
+        }
 
         when (action) {
             ACTION_START -> {
@@ -218,12 +249,20 @@ class LocationTrackerService : LifecycleService(), LocationListener, SensorEvent
                 }
             }
             ACTION_PAUSE -> {
+                if (activeTrack == null) {
+                    stopSelfSafely()
+                    return START_NOT_STICKY
+                }
                 isManualPaused = true
                 repository.setTrackingState(TrackingState.PAUSED)
                 updateNotification()
                 VektorLogTileService.requestTileSync(this)
             }
             ACTION_RESUME -> {
+                if (activeTrack == null) {
+                    stopSelfSafely()
+                    return START_NOT_STICKY
+                }
                 isManualPaused = false
                 repository.setTrackingState(TrackingState.RECORDING)
                 updateNotification()
@@ -236,6 +275,9 @@ class LocationTrackerService : LifecycleService(), LocationListener, SensorEvent
                 val title = intent?.getStringExtra(EXTRA_WAYPOINT_TITLE)
                 lifecycleScope.launch {
                     dropQuickWaypoint(cat, title)
+                    if (activeTrack == null) {
+                        stopSelfSafely()
+                    }
                 }
             }
             ACTION_HIDE_HUD -> {
@@ -252,22 +294,72 @@ class LocationTrackerService : LifecycleService(), LocationListener, SensorEvent
         return START_STICKY
     }
 
-    private suspend fun beginTracking(customName: String?, resumeExisting: Boolean) {
+    private fun stopSelfSafely() {
+        ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
+        isForegroundStarted = false
+        stopSelf()
+    }
+
+    private suspend fun beginTracking(customName: String?, resumeExisting: Boolean) = stateMutex.withLock {
         currentSettings = settingsRepository.getCurrentSettings()
         if (activeTrack == null) {
             val recovered = if (resumeExisting) repository.recoverOrResumeActiveTrack() else null
             if (recovered != null) {
                 val (track, pts) = recovered
+                val analytics = TrackAnalyticsEngine.analyzeTrack(track, pts)
                 activeTrack = track
-                trackDistanceM = track.distanceMeters
-                trackMovingMs = track.movingDurationMs
-                trackGainM = track.elevationGainM
-                trackLossM = track.elevationLossM
-                trackMaxSpeedMps = track.maxSpeedMps
+                pointFilter.reset()
+                barometerEngine.reset()
+                guardEngine.reset()
+                geofenceEngine.reset()
+                outlierCount = 0
+                trackDistanceM = analytics.distanceMeters
+                trackMovingMs = analytics.movingDurationMs
+                trackGainM = analytics.elevationGainM
+                trackLossM = analytics.elevationLossM
+                trackMaxSpeedMps = analytics.maxSpeedMps
                 trackPointCount = pts.size
                 startLat = track.startLat ?: pts.firstOrNull()?.latitude
                 startLon = track.startLon ?: pts.firstOrNull()?.longitude
                 startAlt = pts.firstOrNull()?.altitudeM
+                val lastPt = pts.lastOrNull()
+                if (lastPt != null) {
+                    pointFilter.seedFromLastPoint(lastPt.latitude, lastPt.longitude, lastPt.timestampMs, lastPt.accuracyM)
+                    barometerEngine.seedFromLastAltitude(lastPt.altitudeM)
+                    lastFixTimeMs = lastPt.timestampMs
+                    repository.updateLiveTelemetry(
+                        LiveLocationTelemetry(
+                            hasFix = true,
+                            latitude = lastPt.latitude,
+                            longitude = lastPt.longitude,
+                            altitudeM = lastPt.altitudeM,
+                            barometricAltitudeM = lastPt.barometricAltitudeM,
+                            speedMps = lastPt.speedMps,
+                            bearingDeg = lastPt.bearingDeg,
+                            accuracyM = lastPt.accuracyM,
+                            gradePercent = lastPt.gradePercent,
+                            transportMode = lastPt.transportMode,
+                            provider = lastPt.provider,
+                            batteryPercent = readBatteryPercent(),
+                            activeTrackId = track.id,
+                            activeTrackName = track.name,
+                            pointCount = pts.size,
+                            distanceMeters = analytics.distanceMeters,
+                            movingDurationMs = analytics.movingDurationMs,
+                            totalDurationMs = (System.currentTimeMillis() - track.startedAtMs).coerceAtLeast(0L),
+                            elevationGainM = analytics.elevationGainM,
+                            elevationLossM = analytics.elevationLossM,
+                            maxSpeedMps = analytics.maxSpeedMps,
+                            avgSpeedMps = analytics.avgSpeedMovingMps,
+                            startLatitude = startLat,
+                            startLongitude = startLon,
+                            startAltitudeM = startAlt,
+                            batteryStartPct = track.batteryStartPct,
+                            activeIntervalMs = currentSettings.effectiveIntervalMs(),
+                            timestampMs = lastPt.timestampMs
+                        )
+                    )
+                }
             } else {
                 pointFilter.reset()
                 barometerEngine.reset()
@@ -280,6 +372,8 @@ class LocationTrackerService : LifecycleService(), LocationListener, SensorEvent
                 trackLossM = 0.0
                 trackMaxSpeedMps = 0f
                 trackPointCount = 0
+                lastFixTimeMs = 0L
+                lastGpsFixTimeMs = 0L
                 startLat = null
                 startLon = null
                 startAlt = null
@@ -297,20 +391,30 @@ class LocationTrackerService : LifecycleService(), LocationListener, SensorEvent
         repository.setTrackingState(TrackingState.RECORDING)
         currentIntervalMs = currentSettings.effectiveIntervalMs()
 
-        registerSensors()
-        reregisterLocationUpdates()
-        startDurationTicker()
-        syncFloatingHud(currentSettings)
-        updateNotification()
+        withContext(Dispatchers.Main.immediate) {
+            registerSensors()
+            registerGnssCallback()
+            reregisterLocationUpdates()
+            startDurationTicker()
+            syncFloatingHud(currentSettings)
+            updateNotification()
+        }
         VektorLogTileService.requestTileSync(this)
         VektorLogGlanceWidget.updateAll(this)
     }
 
-    private suspend fun stopAndFinalizeTracking() {
-        unregisterSensors()
-        unregisterLocationUpdates()
-        timerJob?.cancel()
-        floatingHud.hide()
+    private suspend fun stopAndFinalizeTracking() = stateMutex.withLock {
+        stopAndFinalizeTrackingLocked()
+    }
+
+    private suspend fun stopAndFinalizeTrackingLocked() {
+        withContext(Dispatchers.Main.immediate) {
+            unregisterSensors()
+            unregisterLocationUpdates()
+            unregisterGnssCallback()
+            timerJob?.cancel()
+            floatingHud.hide()
+        }
 
         activeTrack?.let { track ->
             repository.finalizeActiveTrack(track.id, readBatteryPercent())
@@ -326,8 +430,11 @@ class LocationTrackerService : LifecycleService(), LocationListener, SensorEvent
         )
         VektorLogTileService.requestTileSync(this)
         VektorLogGlanceWidget.updateAll(this)
-        ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
-        stopSelf()
+        withContext(Dispatchers.Main.immediate) {
+            ServiceCompat.stopForeground(this@LocationTrackerService, ServiceCompat.STOP_FOREGROUND_REMOVE)
+            isForegroundStarted = false
+            stopSelf()
+        }
     }
 
     private fun startDurationTicker() {
@@ -398,17 +505,6 @@ class LocationTrackerService : LifecycleService(), LocationListener, SensorEvent
             }
         }
 
-        if (!gnssRegistered) {
-            runCatching {
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                    locationManager.registerGnssStatusCallback(mainExecutor, gnssCallback)
-                } else {
-                    @Suppress("DEPRECATION")
-                    locationManager.registerGnssStatusCallback(gnssCallback)
-                }
-                gnssRegistered = true
-            }
-        }
         locationRegistered = true
     }
 
@@ -417,6 +513,23 @@ class LocationTrackerService : LifecycleService(), LocationListener, SensorEvent
             runCatching { locationManager.removeUpdates(this) }
             locationRegistered = false
         }
+    }
+
+    @SuppressLint("MissingPermission")
+    private fun registerGnssCallback() {
+        if (gnssRegistered || !hasLocationPermission()) return
+        runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                locationManager.registerGnssStatusCallback(mainExecutor, gnssCallback)
+            } else {
+                @Suppress("DEPRECATION")
+                locationManager.registerGnssStatusCallback(gnssCallback)
+            }
+            gnssRegistered = true
+        }
+    }
+
+    private fun unregisterGnssCallback() {
         if (gnssRegistered) {
             runCatching { locationManager.unregisterGnssStatusCallback(gnssCallback) }
             gnssRegistered = false
@@ -444,6 +557,9 @@ class LocationTrackerService : LifecycleService(), LocationListener, SensorEvent
             val hpa = event.values.firstOrNull() ?: return
             lastBarometerHpa = hpa
             val now = System.currentTimeMillis()
+            // Throttle UI/history work to <= 1 Hz instead of 5-25 Hz raw hardware sensor stream
+            if (now - lastBaroUiEmitMs < 1_000L) return
+            lastBaroUiEmitMs = now
             val trend = barometerEngine.recordPressureSample(now, hpa)
             val baroAlt = barometerEngine.pressureToAltitudeM(hpa)
             repository.updateBarometerSnapshot(
@@ -464,7 +580,7 @@ class LocationTrackerService : LifecycleService(), LocationListener, SensorEvent
 
     override fun onLocationChanged(location: Location) {
         val now = if (location.time > 0L) location.time else System.currentTimeMillis()
-        val vertAcc = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && location.hasVerticalAccuracy()) {
+        val vertAcc = if (location.hasVerticalAccuracy()) {
             location.verticalAccuracyMeters
         } else {
             null
@@ -482,11 +598,22 @@ class LocationTrackerService : LifecycleService(), LocationListener, SensorEvent
         )
 
         lifecycleScope.launch(Dispatchers.Default) {
-            handleIncomingFix(rawFix)
+            stateMutex.withLock {
+                handleIncomingFixLocked(rawFix)
+            }
         }
     }
 
-    private suspend fun handleIncomingFix(fix: RawGpsFix) {
+    private suspend fun handleIncomingFixLocked(fix: RawGpsFix) {
+        if (activeTrack == null) return
+        // Prefer pure GPS fixes when GPS is actively locking; suppress interleaved secondary provider jitter
+        val isPrimaryGps = fix.provider.equals(LocationManager.GPS_PROVIDER, ignoreCase = true)
+        if (isPrimaryGps) {
+            lastGpsFixTimeMs = fix.timestampMs
+        } else if (lastGpsFixTimeMs > 0L && fix.timestampMs - lastGpsFixTimeMs < 8_000L) {
+            return
+        }
+
         val settings = currentSettings
         val batteryPct = readBatteryPercent()
         val isCharging = isDeviceCharging()
@@ -533,7 +660,7 @@ class LocationTrackerService : LifecycleService(), LocationListener, SensorEvent
                 title = getString(R.string.notif_low_battery_stop_title),
                 body = getString(R.string.notif_low_battery_stop_body, batteryPct)
             )
-            stopAndFinalizeTracking()
+            stopAndFinalizeTrackingLocked()
             return
         }
 
@@ -555,6 +682,7 @@ class LocationTrackerService : LifecycleService(), LocationListener, SensorEvent
             trackLossM = 0.0
             trackMaxSpeedMps = 0f
             trackPointCount = 0
+            lastFixTimeMs = 0L
             startLat = null
             startLon = null
             startAlt = null
@@ -577,7 +705,9 @@ class LocationTrackerService : LifecycleService(), LocationListener, SensorEvent
 
         val decision = pointFilter.process(fix, filterConfig)
         if (decision is FilterDecision.Rejected) {
-            outlierCount++
+            if (decision.reason != RejectionReason.NON_MONOTONIC_TIME) {
+                outlierCount++
+            }
             repository.updateLiveTelemetry(
                 prevTelemetry.copy(
                     hasFix = true,
@@ -740,22 +870,28 @@ class LocationTrackerService : LifecycleService(), LocationListener, SensorEvent
         updateNotification()
     }
 
-    private suspend fun dropQuickWaypoint(category: WaypointCategory, customTitle: String?) {
+    @SuppressLint("MissingPermission")
+    private suspend fun dropQuickWaypoint(category: WaypointCategory, customTitle: String?) = stateMutex.withLock {
         val t = repository.liveTelemetry.value
-        if (!t.hasFix) return
+        val (lat, lon, alt) = if (t.hasFix) {
+            Triple(t.latitude, t.longitude, t.altitudeM)
+        } else {
+            val lastLoc = getBestLastKnownLocation(this) ?: return@withLock
+            Triple(lastLoc.latitude, lastLoc.longitude, lastLoc.altitude)
+        }
         val title = customTitle?.takeIf { it.isNotBlank() } ?: when (category) {
             WaypointCategory.PARKING -> getString(R.string.waypoint_parked_car)
             else -> getString(R.string.waypoint_quick_pin)
         }
         repository.addWaypoint(
-            latitude = t.latitude,
-            longitude = t.longitude,
-            altitudeM = t.altitudeM,
+            latitude = lat,
+            longitude = lon,
+            altitudeM = alt,
             title = title,
             category = category,
             trackId = activeTrack?.id
         )
-        postAlertNotification(title = title, body = String.format(Locale.US, "%.5f, %.5f", t.latitude, t.longitude))
+        postAlertNotification(title = title, body = String.format(Locale.US, "%.5f, %.5f", lat, lon))
     }
 
     private fun syncFloatingHud(settings: VektorLogSettings) {
@@ -780,6 +916,7 @@ class LocationTrackerService : LifecycleService(), LocationListener, SensorEvent
                 0
             }
         )
+        isForegroundStarted = true
     }
 
     private fun updateNotification() {
@@ -887,12 +1024,7 @@ class LocationTrackerService : LifecycleService(), LocationListener, SensorEvent
         notificationManager.createNotificationChannel(alertsChannel)
     }
 
-    private fun hasLocationPermission(): Boolean {
-        return ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_FINE_LOCATION) ==
-            PackageManager.PERMISSION_GRANTED ||
-            ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_COARSE_LOCATION) ==
-            PackageManager.PERMISSION_GRANTED
-    }
+    private fun hasLocationPermission(): Boolean = hasLocationPermission(this)
 
     private fun readBatteryPercent(): Int {
         val bm = getSystemService(Context.BATTERY_SERVICE) as? BatteryManager ?: return 100
@@ -919,7 +1051,9 @@ class LocationTrackerService : LifecycleService(), LocationListener, SensorEvent
         timerJob?.cancel()
         unregisterSensors()
         unregisterLocationUpdates()
+        unregisterGnssCallback()
         floatingHud.hide()
+        isForegroundStarted = false
         repository.setServiceRunning(false)
         super.onDestroy()
     }
@@ -941,37 +1075,127 @@ class LocationTrackerService : LifecycleService(), LocationListener, SensorEvent
         const val EXTRA_WAYPOINT_CATEGORY = "extra_waypoint_category"
         const val EXTRA_WAYPOINT_TITLE = "extra_waypoint_title"
 
-        fun start(context: Context, trackName: String? = null, resumeExisting: Boolean = false) {
+        fun hasLocationPermission(context: Context): Boolean {
+            return ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_FINE_LOCATION) ==
+                PackageManager.PERMISSION_GRANTED ||
+                ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_COARSE_LOCATION) ==
+                PackageManager.PERMISSION_GRANTED
+        }
+
+        @SuppressLint("MissingPermission")
+        fun getBestLastKnownLocation(context: Context): Location? {
+            if (!hasLocationPermission(context)) return null
+            val lm = context.getSystemService(Context.LOCATION_SERVICE) as? LocationManager ?: return null
+            val providers = listOfNotNull(
+                LocationManager.GPS_PROVIDER,
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) LocationManager.FUSED_PROVIDER else null,
+                LocationManager.NETWORK_PROVIDER
+            )
+            var best: Location? = null
+            for (p in providers) {
+                val loc = runCatching { lm.getLastKnownLocation(p) }.getOrNull() ?: continue
+                if (best == null || loc.time > best.time) {
+                    best = loc
+                }
+            }
+            return best
+        }
+
+        private fun isRunning(context: Context): Boolean {
+            val app = context.applicationContext as? VektorLogApp ?: return false
+            return app.container.trackingRepository.isServiceRunning.value
+        }
+
+        private fun launchMainActivity(context: Context, shortcutAction: ShortcutAction? = null) {
+            val intent = Intent(context, MainActivity::class.java).apply {
+                flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+                if (shortcutAction != null) {
+                    putExtra(AppShortcutsManager.EXTRA_SHORTCUT_TARGET, shortcutAction.id)
+                }
+            }
+            runCatching { context.startActivity(intent) }
+        }
+
+        /**
+         * Starts foreground location tracking safely.
+         * Returns true if the foreground service was launched; false if permission/Android 14+ FGS
+         * restrictions prevented background start (falling back to opening MainActivity).
+         */
+        fun start(context: Context, trackName: String? = null, resumeExisting: Boolean = false): Boolean {
+            if (!hasLocationPermission(context)) {
+                launchMainActivity(context)
+                return false
+            }
             val intent = Intent(context, LocationTrackerService::class.java).apply {
                 action = ACTION_START
                 putExtra(EXTRA_TRACK_NAME, trackName)
                 putExtra(EXTRA_RESUME_EXISTING, resumeExisting)
             }
-            ContextCompat.startForegroundService(context, intent)
+            return runCatching {
+                ContextCompat.startForegroundService(context, intent)
+                true
+            }.getOrElse {
+                // Android 14-16 ForegroundServiceStartNotAllowedException / SecurityException from background
+                launchMainActivity(context, ShortcutAction.START_TRACKING)
+                false
+            }
         }
 
         fun pause(context: Context) {
+            if (!isRunning(context)) return
             val intent = Intent(context, LocationTrackerService::class.java).apply { action = ACTION_PAUSE }
-            context.startService(intent)
+            runCatching { context.startService(intent) }
         }
 
         fun resume(context: Context) {
+            if (!isRunning(context)) {
+                start(context, resumeExisting = true)
+                return
+            }
             val intent = Intent(context, LocationTrackerService::class.java).apply { action = ACTION_RESUME }
-            context.startService(intent)
+            runCatching { context.startService(intent) }
         }
 
         fun stop(context: Context) {
+            if (!isRunning(context)) {
+                (context.applicationContext as? VektorLogApp)?.container?.trackingRepository
+                    ?.setTrackingState(TrackingState.IDLE)
+                return
+            }
             val intent = Intent(context, LocationTrackerService::class.java).apply { action = ACTION_STOP }
-            context.startService(intent)
+            runCatching { context.startService(intent) }
         }
 
-        fun dropWaypoint(context: Context, category: WaypointCategory = WaypointCategory.POI, title: String? = null) {
-            val intent = Intent(context, LocationTrackerService::class.java).apply {
-                action = ACTION_DROP_WAYPOINT
-                putExtra(EXTRA_WAYPOINT_CATEGORY, category.name)
-                putExtra(EXTRA_WAYPOINT_TITLE, title)
+        fun dropWaypoint(context: Context, category: WaypointCategory = WaypointCategory.POI, title: String? = null): Boolean {
+            if (isRunning(context)) {
+                val intent = Intent(context, LocationTrackerService::class.java).apply {
+                    action = ACTION_DROP_WAYPOINT
+                    putExtra(EXTRA_WAYPOINT_CATEGORY, category.name)
+                    putExtra(EXTRA_WAYPOINT_TITLE, title)
+                }
+                return runCatching {
+                    context.startService(intent)
+                    true
+                }.getOrDefault(false)
             }
-            context.startService(intent)
+            // Service not running: save directly using last known location without starting a zombie FGS
+            val app = context.applicationContext as? VektorLogApp ?: return false
+            val lastLoc = getBestLastKnownLocation(context) ?: return false
+            val label = title?.takeIf { it.isNotBlank() } ?: when (category) {
+                WaypointCategory.PARKING -> context.getString(R.string.waypoint_parked_car)
+                else -> context.getString(R.string.waypoint_quick_pin)
+            }
+            app.container.applicationScope.launch(Dispatchers.IO) {
+                app.container.trackingRepository.addWaypoint(
+                    latitude = lastLoc.latitude,
+                    longitude = lastLoc.longitude,
+                    altitudeM = lastLoc.altitude,
+                    title = label,
+                    category = category,
+                    trackId = null
+                )
+            }
+            return true
         }
     }
 }
