@@ -1,0 +1,807 @@
+package com.vektorlog.gps.ui.live
+
+import android.Manifest
+import android.content.pm.PackageManager
+import android.os.Build
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Explore
+import androidx.compose.material.icons.filled.LocationOn
+import androidx.compose.material.icons.filled.LocalParking
+import androidx.compose.material.icons.filled.Pause
+import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.SatelliteAlt
+import androidx.compose.material.icons.filled.Stop
+import androidx.compose.material.icons.filled.Warning
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.core.content.ContextCompat
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.vektorlog.gps.R
+import com.vektorlog.gps.VektorLogContainer
+import com.vektorlog.gps.data.model.TrackingProfile
+import com.vektorlog.gps.data.model.TrackingState
+import com.vektorlog.gps.data.model.WaypointCategory
+import com.vektorlog.gps.data.prefs.VektorLogSettings
+import com.vektorlog.gps.domain.BacktrackCalculator
+import com.vektorlog.gps.domain.GeoMath
+import com.vektorlog.gps.domain.GeoPoint
+import com.vektorlog.gps.service.LocationTrackerService
+import com.vektorlog.gps.ui.components.GnssSkyplotView
+import com.vektorlog.gps.ui.components.MapViewportState
+import com.vektorlog.gps.ui.components.VektorMapCanvas
+import com.vektorlog.gps.ui.theme.VektorColors
+import com.vektorlog.gps.util.FormatUtils
+import java.util.Locale
+import kotlinx.coroutines.launch
+
+@Composable
+fun LiveScreen(
+    container: VektorLogContainer,
+    onOpenFullMap: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val repo = container.trackingRepository
+
+    val settings by container.settingsRepository.settingsFlow.collectAsStateWithLifecycle(VektorLogSettings())
+    val trackingState by repo.trackingState.collectAsStateWithLifecycle()
+    val telemetry by repo.liveTelemetry.collectAsStateWithLifecycle()
+    val gnss by repo.gnssSnapshot.collectAsStateWithLifecycle()
+    val baro by repo.barometerSnapshot.collectAsStateWithLifecycle()
+    val activePoints by repo.activeTrackPoints.collectAsStateWithLifecycle()
+    val latestParking by repo.latestParkingWaypointFlow.collectAsStateWithLifecycle(initialValue = null)
+    val savedPlaces by repo.allPlacesFlow.collectAsStateWithLifecycle(initialValue = emptyList())
+
+    var hasLocationPerm by remember {
+        mutableStateOf(
+            ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_FINE_LOCATION) ==
+                PackageManager.PERMISSION_GRANTED
+        )
+    }
+
+    val permissionLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestMultiplePermissions()
+    ) { grants ->
+        hasLocationPerm = grants[Manifest.permission.ACCESS_FINE_LOCATION] == true ||
+            grants[Manifest.permission.ACCESS_COARSE_LOCATION] == true
+    }
+
+    var showWaypointDialog by remember { mutableStateOf(false) }
+    var waypointTitle by remember { mutableStateOf("") }
+    var waypointNote by remember { mutableStateOf("") }
+    var waypointCategory by remember { mutableStateOf(WaypointCategory.POI) }
+
+    var miniViewport by remember { mutableStateOf(MapViewportState(zoom = 15.0)) }
+    LaunchedEffect(telemetry.latitude, telemetry.longitude, telemetry.hasFix) {
+        if (telemetry.hasFix) {
+            miniViewport = miniViewport.copy(centerLat = telemetry.latitude, centerLon = telemetry.longitude)
+        }
+    }
+
+    // Backtrack target selector: Start -> Parked Car -> First Saved Place
+    var backtrackModeIdx by remember { mutableIntStateOf(0) }
+    val backtrackGuidance = remember(telemetry, latestParking, savedPlaces, backtrackModeIdx) {
+        if (!telemetry.hasFix) return@remember null
+        when (backtrackModeIdx) {
+            0 -> if (telemetry.startLatitude != null && telemetry.startLongitude != null) {
+                BacktrackCalculator.calculate(
+                    telemetry.latitude, telemetry.longitude, telemetry.altitudeM,
+                    telemetry.bearingDeg, telemetry.speedMps,
+                    "Track Start", telemetry.startLatitude!!, telemetry.startLongitude!!, telemetry.startAltitudeM
+                )
+            } else null
+            1 -> latestParking?.let { p ->
+                BacktrackCalculator.calculate(
+                    telemetry.latitude, telemetry.longitude, telemetry.altitudeM,
+                    telemetry.bearingDeg, telemetry.speedMps,
+                    p.title, p.latitude, p.longitude, p.altitudeM
+                )
+            }
+            else -> savedPlaces.firstOrNull()?.let { pl ->
+                BacktrackCalculator.calculate(
+                    telemetry.latitude, telemetry.longitude, telemetry.altitudeM,
+                    telemetry.bearingDeg, telemetry.speedMps,
+                    pl.name, pl.latitude, pl.longitude, null
+                )
+            }
+        }
+    }
+
+    LazyColumn(
+        modifier = modifier.fillMaxSize(),
+        contentPadding = PaddingValues(16.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        // Header + status badge
+        item {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Column {
+                    Text(
+                        text = stringResource(R.string.app_name),
+                        style = MaterialTheme.typography.headlineSmall,
+                        fontWeight = FontWeight.Bold,
+                        color = VektorColors.Cyan
+                    )
+                    Text(
+                        text = if (telemetry.hasFix) {
+                            GeoMath.formatCoordinate(telemetry.latitude, telemetry.longitude, settings.coordinateFormat)
+                        } else {
+                            stringResource(R.string.live_no_fix)
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                StatusPill(trackingState)
+            }
+        }
+
+        // Permission banner
+        if (!hasLocationPerm) {
+            item {
+                Card(
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.errorContainer),
+                    shape = RoundedCornerShape(16.dp)
+                ) {
+                    Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text(
+                            text = stringResource(R.string.live_permission_needed),
+                            style = MaterialTheme.typography.bodyMedium
+                        )
+                        Button(onClick = {
+                            val perms = buildList {
+                                add(Manifest.permission.ACCESS_FINE_LOCATION)
+                                add(Manifest.permission.ACCESS_COARSE_LOCATION)
+                                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                                    add(Manifest.permission.POST_NOTIFICATIONS)
+                                }
+                            }.toTypedArray()
+                            permissionLauncher.launch(perms)
+                        }) {
+                            Text(stringResource(R.string.live_grant_permission))
+                        }
+                    }
+                }
+            }
+        }
+
+        // Crash / Reboot Recovery Banner
+        if (settings.trackingWasInterrupted && trackingState == TrackingState.IDLE) {
+            item {
+                Card(
+                    colors = CardDefaults.cardColors(containerColor = Color(0xFF2B1C06)),
+                    border = BorderStroke(1.dp, VektorColors.Amber),
+                    shape = RoundedCornerShape(16.dp)
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(14.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Row(
+                            modifier = Modifier.weight(1f),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(Icons.Default.Warning, contentDescription = null, tint = VektorColors.Amber)
+                            Spacer(Modifier.width(10.dp))
+                            Text(
+                                text = stringResource(R.string.live_interrupted_banner),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = Color.White
+                            )
+                        }
+                        TextButton(onClick = {
+                            if (hasLocationPerm) {
+                                LocationTrackerService.start(context, resumeExisting = true)
+                            }
+                        }) {
+                            Text(stringResource(R.string.live_resume_session), color = VektorColors.Amber)
+                        }
+                    }
+                }
+            }
+        }
+
+        // Primary Hero Speedometer + Transport Mode + Primary Controls
+        item {
+            Card(
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+                shape = RoundedCornerShape(20.dp)
+            ) {
+                Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.Bottom,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Column {
+                            Text(
+                                text = FormatUtils.formatSpeedNumber(telemetry.speedMps, settings.unitSystem),
+                                fontSize = 52.sp,
+                                fontWeight = FontWeight.Black,
+                                color = VektorColors.Cyan,
+                                lineHeight = 54.sp
+                            )
+                            Text(
+                                text = "${FormatUtils.speedUnitLabel(settings.unitSystem)} • ${telemetry.transportMode.name}",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = VektorColors.forTransportMode(telemetry.transportMode)
+                            )
+                        }
+                        Column(horizontalAlignment = Alignment.End) {
+                            Text(
+                                text = FormatUtils.formatDistance(telemetry.distanceMeters, settings.unitSystem),
+                                style = MaterialTheme.typography.headlineMedium,
+                                fontWeight = FontWeight.Bold
+                            )
+                            Text(
+                                text = FormatUtils.formatDuration(telemetry.totalDurationMs),
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+
+                    // Control Buttons Row
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        when (trackingState) {
+                            TrackingState.IDLE -> {
+                                Button(
+                                    onClick = {
+                                        if (hasLocationPerm) {
+                                            LocationTrackerService.start(context)
+                                        } else {
+                                            permissionLauncher.launch(
+                                                arrayOf(
+                                                    Manifest.permission.ACCESS_FINE_LOCATION,
+                                                    Manifest.permission.ACCESS_COARSE_LOCATION
+                                                )
+                                            )
+                                        }
+                                    },
+                                    modifier = Modifier.weight(1f),
+                                    colors = ButtonDefaults.buttonColors(containerColor = VektorColors.Emerald)
+                                ) {
+                                    Icon(Icons.Default.PlayArrow, contentDescription = null)
+                                    Spacer(Modifier.width(6.dp))
+                                    Text(stringResource(R.string.action_start), fontWeight = FontWeight.Bold)
+                                }
+                            }
+                            TrackingState.RECORDING, TrackingState.AUTO_PAUSED -> {
+                                Button(
+                                    onClick = { LocationTrackerService.pause(context) },
+                                    modifier = Modifier.weight(1f),
+                                    colors = ButtonDefaults.buttonColors(containerColor = VektorColors.Amber)
+                                ) {
+                                    Icon(Icons.Default.Pause, contentDescription = null)
+                                    Spacer(Modifier.width(4.dp))
+                                    Text(stringResource(R.string.action_pause))
+                                }
+                                Button(
+                                    onClick = { LocationTrackerService.stop(context) },
+                                    modifier = Modifier.weight(1f),
+                                    colors = ButtonDefaults.buttonColors(containerColor = VektorColors.Coral)
+                                ) {
+                                    Icon(Icons.Default.Stop, contentDescription = null)
+                                    Spacer(Modifier.width(4.dp))
+                                    Text(stringResource(R.string.action_stop))
+                                }
+                            }
+                            TrackingState.PAUSED -> {
+                                Button(
+                                    onClick = { LocationTrackerService.resume(context) },
+                                    modifier = Modifier.weight(1f),
+                                    colors = ButtonDefaults.buttonColors(containerColor = VektorColors.Emerald)
+                                ) {
+                                    Icon(Icons.Default.PlayArrow, contentDescription = null)
+                                    Spacer(Modifier.width(4.dp))
+                                    Text(stringResource(R.string.action_resume))
+                                }
+                                Button(
+                                    onClick = { LocationTrackerService.stop(context) },
+                                    modifier = Modifier.weight(1f),
+                                    colors = ButtonDefaults.buttonColors(containerColor = VektorColors.Coral)
+                                ) {
+                                    Icon(Icons.Default.Stop, contentDescription = null)
+                                    Spacer(Modifier.width(4.dp))
+                                    Text(stringResource(R.string.action_stop))
+                                }
+                            }
+                        }
+                    }
+
+                    // Quick Pin & Park Car Row
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        OutlinedButton(
+                            onClick = {
+                                waypointCategory = WaypointCategory.POI
+                                waypointTitle = ""
+                                waypointNote = ""
+                                showWaypointDialog = true
+                            },
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Icon(Icons.Default.LocationOn, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text(stringResource(R.string.action_pin))
+                        }
+                        OutlinedButton(
+                            onClick = {
+                                if (telemetry.hasFix) {
+                                    scope.launch {
+                                        repo.addWaypoint(
+                                            latitude = telemetry.latitude,
+                                            longitude = telemetry.longitude,
+                                            altitudeM = telemetry.altitudeM,
+                                            title = context.getString(R.string.waypoint_parked_car),
+                                            category = WaypointCategory.PARKING
+                                        )
+                                    }
+                                }
+                            },
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Icon(Icons.Default.LocalParking, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text(stringResource(R.string.action_park_car))
+                        }
+                    }
+                }
+            }
+        }
+
+        // Tracking Profile Selector Chips
+        item {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                val profiles = listOf(
+                    TrackingProfile.ULTRA_PRECISION to "Ultra 1s",
+                    TrackingProfile.SPORT to "Sport 2s",
+                    TrackingProfile.BALANCED_SMART to "Smart 5s",
+                    TrackingProfile.BATTERY_SAVER to "Saver 15s",
+                    TrackingProfile.TIMELINE_PASSIVE to "Timeline 30s"
+                )
+                profiles.forEach { (prof, label) ->
+                    FilterChip(
+                        selected = settings.trackingProfile == prof,
+                        onClick = { scope.launch { container.settingsRepository.setTrackingProfile(prof) } },
+                        label = { Text(label) }
+                    )
+                }
+            }
+        }
+
+        // Telemetry Metrics Grid (2 rows x 4 cards)
+        item {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    MetricTile(
+                        label = stringResource(R.string.live_altitude),
+                        value = FormatUtils.formatAltitude(telemetry.altitudeM, settings.unitSystem),
+                        accent = VektorColors.Emerald,
+                        modifier = Modifier.weight(1f)
+                    )
+                    MetricTile(
+                        label = stringResource(R.string.live_elev_gain),
+                        value = "+${FormatUtils.formatAltitude(telemetry.elevationGainM, settings.unitSystem)}",
+                        accent = VektorColors.Amber,
+                        modifier = Modifier.weight(1f)
+                    )
+                    MetricTile(
+                        label = stringResource(R.string.live_grade),
+                        value = FormatUtils.formatGrade(telemetry.gradePercent),
+                        accent = VektorColors.gradeGradientColor(telemetry.gradePercent),
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    MetricTile(
+                        label = stringResource(R.string.live_avg_speed),
+                        value = FormatUtils.formatSpeed(telemetry.avgSpeedMps, settings.unitSystem),
+                        accent = VektorColors.Sky,
+                        modifier = Modifier.weight(1f)
+                    )
+                    MetricTile(
+                        label = stringResource(R.string.live_max_speed),
+                        value = FormatUtils.formatSpeed(telemetry.maxSpeedMps, settings.unitSystem),
+                        accent = VektorColors.Coral,
+                        modifier = Modifier.weight(1f)
+                    )
+                    MetricTile(
+                        label = stringResource(R.string.live_accuracy),
+                        value = FormatUtils.formatAccuracy(telemetry.accuracyM, settings.unitSystem),
+                        accent = VektorColors.accuracyGradientColor(telemetry.accuracyM),
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    MetricTile(
+                        label = stringResource(R.string.live_points),
+                        value = "${telemetry.pointCount}",
+                        accent = VektorColors.Cyan,
+                        modifier = Modifier.weight(1f)
+                    )
+                    MetricTile(
+                        label = stringResource(R.string.live_filtered),
+                        value = "${telemetry.filteredOutliers}",
+                        accent = VektorColors.Violet,
+                        modifier = Modifier.weight(1f)
+                    )
+                    MetricTile(
+                        label = "Battery",
+                        value = "${telemetry.batteryPercent}%",
+                        accent = if (telemetry.batteryPercent <= 20) VektorColors.Coral else VektorColors.Emerald,
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+            }
+        }
+
+        // Interactive Mini-Map Preview
+        item {
+            Card(
+                shape = RoundedCornerShape(18.dp),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(185.dp)
+                    .clickable { onOpenFullMap() }
+            ) {
+                Box(Modifier.fillMaxSize()) {
+                    VektorMapCanvas(
+                        viewport = miniViewport,
+                        onViewportChange = { miniViewport = it },
+                        trackSegments = if (activePoints.size >= 2) listOf(activePoints) else emptyList(),
+                        mapStyle = settings.mapStyleMode,
+                        onlineTilesAllowed = settings.onlineTilesAllowed,
+                        tileCacheManager = container.mapTileCacheManager,
+                        colorMode = settings.trackColorMode,
+                        currentLocation = if (telemetry.hasFix) GeoPoint(telemetry.latitude, telemetry.longitude) else null,
+                        currentAccuracyM = telemetry.accuracyM,
+                        currentBearingDeg = telemetry.bearingDeg,
+                        interactive = false,
+                        modifier = Modifier.fillMaxSize()
+                    )
+                    Text(
+                        text = "Tap for Full Map ↗",
+                        color = VektorColors.Cyan,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier
+                            .align(Alignment.TopEnd)
+                            .padding(8.dp)
+                            .background(Color(0xBB040A12), RoundedCornerShape(8.dp))
+                            .padding(horizontal = 8.dp, vertical = 4.dp)
+                    )
+                }
+            }
+        }
+
+        // Backtrack Compass Radar Card
+        item {
+            Card(
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+                shape = RoundedCornerShape(18.dp)
+            ) {
+                Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Icon(Icons.Default.Explore, contentDescription = null, tint = VektorColors.Amber)
+                            Spacer(Modifier.width(8.dp))
+                            Text(
+                                text = stringResource(R.string.live_backtrack_radar),
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                        Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                            listOf("Start", "Car", "Place").forEachIndexed { idx, lbl ->
+                                FilterChip(
+                                    selected = backtrackModeIdx == idx,
+                                    onClick = { backtrackModeIdx = idx },
+                                    label = { Text(lbl, fontSize = 11.sp) }
+                                )
+                            }
+                        }
+                    }
+
+                    if (backtrackGuidance != null) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column {
+                                Text(backtrackGuidance.targetName, fontWeight = FontWeight.SemiBold)
+                                Text(
+                                    text = "${FormatUtils.formatDistance(backtrackGuidance.distanceMeters, settings.unitSystem)} • " +
+                                        "${backtrackGuidance.cardinalDirection} (${backtrackGuidance.trueBearingDeg.toInt()}°)",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = VektorColors.Cyan
+                                )
+                            }
+                            backtrackGuidance.estimatedEtaSeconds?.let { eta ->
+                                Text(
+                                    text = "ETA ${FormatUtils.formatDurationCompact(eta * 1000L)}",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = VektorColors.Emerald
+                                )
+                            }
+                        }
+                    } else {
+                        Text(
+                            text = "Start a track or drop a Parked Car pin to enable offline compass guidance.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+            }
+        }
+
+        // Barometer & Pressure Trend Card
+        item {
+            Card(
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
+                border = BorderStroke(
+                    1.dp,
+                    if (baro.stormWarning) VektorColors.Coral else MaterialTheme.colorScheme.outline
+                ),
+                shape = RoundedCornerShape(18.dp)
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(14.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column {
+                        Text(
+                            text = stringResource(R.string.live_barometer),
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Text(
+                            text = if (baro.available && baro.pressureHpa != null) {
+                                "${String.format(Locale.US, "%.1f", baro.pressureHpa)} hPa • Trend ${String.format(Locale.US, "%+.2f", baro.trendHpaPerHour)} hPa/h"
+                            } else {
+                                "Hardware barometer standby / GPS altitude active"
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = if (baro.stormWarning) VektorColors.Coral else MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        if (baro.stormWarning) {
+                            Text(
+                                text = stringResource(R.string.live_baro_storm),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = VektorColors.Coral,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                    }
+                    baro.barometricAltitudeM?.let { bAlt ->
+                        Text(
+                            text = FormatUtils.formatAltitude(bAlt, settings.unitSystem),
+                            style = MaterialTheme.typography.titleMedium,
+                            color = VektorColors.Emerald,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                }
+            }
+        }
+
+        // GNSS Satellite Skyplot Radar Card
+        item {
+            Card(
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+                shape = RoundedCornerShape(18.dp)
+            ) {
+                Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(Icons.Default.SatelliteAlt, contentDescription = null, tint = VektorColors.Cyan)
+                        Spacer(Modifier.width(8.dp))
+                        Text(
+                            text = stringResource(R.string.live_gnss_skyplot),
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                    GnssSkyplotView(snapshot = gnss)
+                }
+            }
+        }
+    }
+
+    if (showWaypointDialog) {
+        AlertDialog(
+            onDismissRequest = { showWaypointDialog = false },
+            title = { Text(stringResource(R.string.waypoint_dialog_title)) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    OutlinedTextField(
+                        value = waypointTitle,
+                        onValueChange = { waypointTitle = it },
+                        label = { Text(stringResource(R.string.waypoint_title_hint)) },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    OutlinedTextField(
+                        value = waypointNote,
+                        onValueChange = { waypointNote = it },
+                        label = { Text(stringResource(R.string.waypoint_note_hint)) },
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    Row(
+                        modifier = Modifier.horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        WaypointCategory.entries.forEach { cat ->
+                            FilterChip(
+                                selected = waypointCategory == cat,
+                                onClick = { waypointCategory = cat },
+                                label = { Text(cat.name, fontSize = 11.sp) }
+                            )
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    val lat = if (telemetry.hasFix) telemetry.latitude else miniViewport.centerLat
+                    val lon = if (telemetry.hasFix) telemetry.longitude else miniViewport.centerLon
+                    scope.launch {
+                        repo.addWaypoint(
+                            latitude = lat,
+                            longitude = lon,
+                            altitudeM = telemetry.altitudeM,
+                            title = waypointTitle.ifBlank { waypointCategory.name },
+                            note = waypointNote,
+                            category = waypointCategory
+                        )
+                    }
+                    showWaypointDialog = false
+                }) {
+                    Text(stringResource(R.string.action_save))
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showWaypointDialog = false }) {
+                    Text(stringResource(R.string.action_cancel))
+                }
+            }
+        )
+    }
+}
+
+@Composable
+private fun StatusPill(state: TrackingState) {
+    val (color, label) = when (state) {
+        TrackingState.RECORDING -> VektorColors.Emerald to stringResource(R.string.status_recording)
+        TrackingState.PAUSED -> VektorColors.Amber to stringResource(R.string.status_paused)
+        TrackingState.AUTO_PAUSED -> VektorColors.Sky to stringResource(R.string.status_auto_paused)
+        TrackingState.IDLE -> Color(0xFF64748B) to stringResource(R.string.status_ready)
+    }
+    Row(
+        modifier = Modifier
+            .clip(RoundedCornerShape(50))
+            .background(color.copy(alpha = 0.16f))
+            .padding(horizontal = 12.dp, vertical = 6.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Box(
+            modifier = Modifier
+                .size(8.dp)
+                .clip(CircleShape)
+                .background(color)
+        )
+        Spacer(Modifier.width(6.dp))
+        Text(label, color = color, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+    }
+}
+
+@Composable
+private fun MetricTile(
+    label: String,
+    value: String,
+    accent: Color,
+    modifier: Modifier = Modifier
+) {
+    Card(
+        modifier = modifier,
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+        shape = RoundedCornerShape(14.dp)
+    ) {
+        Column(Modifier.padding(10.dp)) {
+            Text(
+                text = label,
+                fontSize = 10.sp,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1
+            )
+            Spacer(Modifier.height(2.dp))
+            Text(
+                text = value,
+                fontSize = 15.sp,
+                fontWeight = FontWeight.Bold,
+                color = accent,
+                maxLines = 1
+            )
+        }
+    }
+}

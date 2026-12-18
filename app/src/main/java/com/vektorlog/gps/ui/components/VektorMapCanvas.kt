@@ -1,0 +1,484 @@
+package com.vektorlog.gps.ui.components
+
+import android.graphics.Bitmap
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.detectTransformGestures
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.rotate
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.vektorlog.gps.data.local.SavedPlaceEntity
+import com.vektorlog.gps.data.local.TrackPointEntity
+import com.vektorlog.gps.data.local.WaypointEntity
+import com.vektorlog.gps.data.model.MapOverlayMode
+import com.vektorlog.gps.data.model.MapStyleMode
+import com.vektorlog.gps.data.model.TrackColorMode
+import com.vektorlog.gps.domain.FogOfWarStats
+import com.vektorlog.gps.domain.GeoMath
+import com.vektorlog.gps.domain.GeoPoint
+import com.vektorlog.gps.domain.HeatmapResult
+import com.vektorlog.gps.service.MapTileCacheManager
+import com.vektorlog.gps.ui.theme.VektorColors
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import java.util.Locale
+import kotlin.math.ceil
+import kotlin.math.floor
+import kotlin.math.ln
+import kotlin.math.pow
+import kotlin.math.roundToInt
+
+data class MapViewportState(
+    val centerLat: Double = 56.9496, // Riga default center until first GPS fix
+    val centerLon: Double = 24.1052,
+    val zoom: Double = 13.5
+)
+
+/**
+ * Interactive 60fps Jetpack Compose Slippy Web-Mercator Map Canvas.
+ * Supports:
+ * - Pinch-zoom, drag-pan, double-tap zoom
+ * - 100% offline OLED Tactical Graticule mode
+ * - Optional opt-in disk-cached OSM / CartoDB Dark / OpenTopoMap tile underlay
+ * - Multi-metric color-coded polylines (Speed, Altitude, Grade, Mode, Accuracy, Solid)
+ * - Density Heatmap overlay
+ * - Fog of War exploration shroud + cleared world cells
+ * - Waypoints, Saved Places, and Privacy Zone circles
+ * - Live user fix + accuracy halo + Trip Playback chevron
+ */
+@Composable
+fun VektorMapCanvas(
+    viewport: MapViewportState,
+    onViewportChange: (MapViewportState) -> Unit,
+    trackSegments: List<List<TrackPointEntity>>,
+    modifier: Modifier = Modifier,
+    mapStyle: MapStyleMode = MapStyleMode.OFFLINE_TACTICAL,
+    onlineTilesAllowed: Boolean = false,
+    tileCacheManager: MapTileCacheManager? = null,
+    overlayMode: MapOverlayMode = MapOverlayMode.TRACKS,
+    colorMode: TrackColorMode = TrackColorMode.SPEED,
+    heatmap: HeatmapResult? = null,
+    fogStats: FogOfWarStats? = null,
+    waypoints: List<WaypointEntity> = emptyList(),
+    savedPlaces: List<SavedPlaceEntity> = emptyList(),
+    showWaypoints: Boolean = true,
+    showPlaces: Boolean = true,
+    showPrivacyZones: Boolean = true,
+    currentLocation: GeoPoint? = null,
+    currentAccuracyM: Float = 0f,
+    currentBearingDeg: Float = 0f,
+    playbackPoint: TrackPointEntity? = null,
+    playbackTrackUpToIndex: List<TrackPointEntity>? = null,
+    interactive: Boolean = true
+) {
+    var tileTrigger by remember { mutableIntStateOf(0) }
+    val tileZ = viewport.zoom.roundToInt().coerceIn(2, 18)
+
+    // Pre-fetch visible slippy tiles only when online style is active and opted in
+    LaunchedEffect(mapStyle, onlineTilesAllowed, tileZ, viewport.centerLat, viewport.centerLon) {
+        if (tileCacheManager != null && mapStyle.requiresNetwork) {
+            val centerTile = GeoMath.latLonToTile(viewport.centerLat, viewport.centerLon, tileZ)
+            val maxT = (1 shl tileZ) - 1
+            for (dx in -2..2) {
+                for (dy in -2..2) {
+                    val tx = (centerTile.x + dx).coerceIn(0, maxT)
+                    val ty = (centerTile.y + dy).coerceIn(0, maxT)
+                    if (tileCacheManager.getCachedInMemory(mapStyle, tileZ, tx, ty) == null) {
+                        launch(Dispatchers.IO) {
+                            val bmp = tileCacheManager.loadTile(
+                                style = mapStyle,
+                                z = tileZ,
+                                x = tx,
+                                y = ty,
+                                allowNetworkFetch = onlineTilesAllowed
+                            )
+                            if (bmp != null) {
+                                tileTrigger++
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    val allAltitudes = remember(trackSegments) {
+        val list = trackSegments.flatten()
+        val minA = list.minOfOrNull { it.altitudeM } ?: 0.0
+        val maxA = list.maxOfOrNull { it.altitudeM } ?: 100.0
+        minA to maxA
+    }
+
+    val bgColor = when (mapStyle) {
+        MapStyleMode.OSM_STANDARD, MapStyleMode.OPEN_TOPO -> Color(0xFF161E26)
+        else -> Color(0xFF04080D)
+    }
+
+    Box(modifier = modifier.background(bgColor)) {
+        Canvas(
+            modifier = Modifier
+                .fillMaxSize()
+                .then(
+                    if (interactive) {
+                        Modifier
+                            .pointerInput(viewport) {
+                                detectTransformGestures { _, pan, zoomChange, _ ->
+                                    val newZoom = (viewport.zoom + ln(zoomChange.toDouble()) / ln(2.0))
+                                        .coerceIn(2.0, 19.5)
+                                    val worldPx = 256.0 * 2.0.pow(viewport.zoom)
+                                    val centerNorm = GeoMath.latLonToNormalized(viewport.centerLat, viewport.centerLon)
+                                    val newNx = (centerNorm.x - pan.x / worldPx).coerceIn(0.0, 1.0)
+                                    val newNy = (centerNorm.y - pan.y / worldPx).coerceIn(0.0, 1.0)
+                                    val newCenter = GeoMath.normalizedToLatLon(newNx, newNy)
+                                    onViewportChange(
+                                        MapViewportState(
+                                            centerLat = newCenter.latitude,
+                                            centerLon = newCenter.longitude,
+                                            zoom = newZoom
+                                        )
+                                    )
+                                }
+                            }
+                            .pointerInput(viewport) {
+                                detectTapGestures(
+                                    onDoubleTap = {
+                                        onViewportChange(
+                                            viewport.copy(zoom = (viewport.zoom + 1.25).coerceAtMost(19.5))
+                                        )
+                                    }
+                                )
+                            }
+                    } else {
+                        Modifier
+                    }
+                )
+        ) {
+            // Observe tileTrigger so Canvas redraws as cached tiles arrive
+            @Suppress("UNUSED_VARIABLE")
+            val redrawTick = tileTrigger
+
+            val w = size.width
+            val h = size.height
+            if (w <= 1f || h <= 1f) return@Canvas
+
+            val worldPx = 256.0 * 2.0.pow(viewport.zoom)
+            val centerNorm = GeoMath.latLonToNormalized(viewport.centerLat, viewport.centerLon)
+            val centerWorldX = centerNorm.x * worldPx
+            val centerWorldY = centerNorm.y * worldPx
+
+            fun toScreen(lat: Double, lon: Double): Offset {
+                val n = GeoMath.latLonToNormalized(lat, lon)
+                val sx = (n.x * worldPx - centerWorldX + w / 2.0).toFloat()
+                val sy = (n.y * worldPx - centerWorldY + h / 2.0).toFloat()
+                return Offset(sx, sy)
+            }
+
+            fun normToScreen(nx: Double, ny: Double): Offset {
+                val sx = (nx * worldPx - centerWorldX + w / 2.0).toFloat()
+                val sy = (ny * worldPx - centerWorldY + h / 2.0).toFloat()
+                return Offset(sx, sy)
+            }
+
+            // 1. Optional Cached Slippy Map Tiles Underlay
+            if (tileCacheManager != null && mapStyle.requiresNetwork) {
+                val tilesCount = 1 shl tileZ
+                val tileScalePx = worldPx / tilesCount.toDouble()
+                val leftWorld = centerWorldX - w / 2.0
+                val topWorld = centerWorldY - h / 2.0
+                val minTx = floor(leftWorld / tileScalePx).toInt().coerceIn(0, tilesCount - 1)
+                val maxTx = ceil((leftWorld + w) / tileScalePx).toInt().coerceIn(0, tilesCount - 1)
+                val minTy = floor(topWorld / tileScalePx).toInt().coerceIn(0, tilesCount - 1)
+                val maxTy = ceil((topWorld + h) / tileScalePx).toInt().coerceIn(0, tilesCount - 1)
+
+                for (tx in minTx..maxTx) {
+                    for (ty in minTy..maxTy) {
+                        val bmp: Bitmap? = tileCacheManager.getCachedInMemory(mapStyle, tileZ, tx, ty)
+                        if (bmp != null && !bmp.isRecycled) {
+                            val sx = (tx * tileScalePx - leftWorld).roundToInt()
+                            val sy = (ty * tileScalePx - topWorld).roundToInt()
+                            val tileDrawSize = ceil(tileScalePx).toInt() + 1
+                            drawImage(
+                                image = bmp.asImageBitmap(),
+                                dstOffset = IntOffset(sx, sy),
+                                dstSize = IntSize(tileDrawSize, tileDrawSize)
+                            )
+                        }
+                    }
+                }
+            }
+
+            // 2. Tactical Vector Graticule (always drawn in Offline mode, subtle grid over tiles)
+            val gridAlpha = if (mapStyle == MapStyleMode.OFFLINE_TACTICAL) 0.24f else 0.08f
+            val gridStepPx = 96f
+            val gridColor = VektorColors.Cyan.copy(alpha = gridAlpha)
+            var gx = ((-(centerWorldX % gridStepPx)).toFloat() + gridStepPx) % gridStepPx
+            while (gx < w) {
+                drawLine(gridColor, Offset(gx, 0f), Offset(gx, h), strokeWidth = 1f)
+                gx += gridStepPx
+            }
+            var gy = ((-(centerWorldY % gridStepPx)).toFloat() + gridStepPx) % gridStepPx
+            while (gy < h) {
+                drawLine(gridColor, Offset(0f, gy), Offset(w, gy), strokeWidth = 1f)
+                gy += gridStepPx
+            }
+
+            // 3. Saved Places & Privacy Zone Circles
+            if (showPlaces || showPrivacyZones) {
+                val mpp = GeoMath.metersPerPixel(viewport.centerLat, viewport.zoom)
+                for (place in savedPlaces) {
+                    if (place.isPrivacyZone && !showPrivacyZones) continue
+                    if (!place.isPrivacyZone && !showPlaces) continue
+                    val pos = toScreen(place.latitude, place.longitude)
+                    if (pos.x < -300f || pos.x > w + 300f || pos.y < -300f || pos.y > h + 300f) continue
+                    val radiusPx = (place.radiusMeters / mpp).toFloat().coerceIn(8f, 400f)
+                    val zoneColor = if (place.isPrivacyZone) VektorColors.Coral else VektorColors.Violet
+                    drawCircle(
+                        color = zoneColor.copy(alpha = 0.14f),
+                        radius = radiusPx,
+                        center = pos
+                    )
+                    drawCircle(
+                        color = zoneColor.copy(alpha = 0.65f),
+                        radius = radiusPx,
+                        center = pos,
+                        style = Stroke(width = 2f)
+                    )
+                    drawCircle(color = zoneColor, radius = 5f, center = pos)
+                }
+            }
+
+            // 4. Overlay Mode: TRACKS / HEATMAP / FOG_OF_WAR
+            when (overlayMode) {
+                MapOverlayMode.TRACKS -> {
+                    val (minAlt, maxAlt) = allAltitudes
+                    for (pts in trackSegments) {
+                        if (pts.size < 2) continue
+                        // Draw glowing underlay
+                        val glowPath = Path()
+                        var started = false
+                        val step = (pts.size / 1500).coerceAtLeast(1)
+                        var idx = 0
+                        while (idx < pts.size) {
+                            val pt = pts[idx]
+                            val p = toScreen(pt.latitude, pt.longitude)
+                            if (!started) {
+                                glowPath.moveTo(p.x, p.y)
+                                started = true
+                            } else {
+                                glowPath.lineTo(p.x, p.y)
+                            }
+                            idx += step
+                        }
+                        drawPath(
+                            path = glowPath,
+                            color = VektorColors.Cyan.copy(alpha = 0.18f),
+                            style = Stroke(width = 11f, cap = StrokeCap.Round, join = StrokeJoin.Round)
+                        )
+
+                        // Color-coded segments
+                        var prev = toScreen(pts[0].latitude, pts[0].longitude)
+                        idx = step
+                        while (idx < pts.size) {
+                            val pt = pts[idx]
+                            val cur = toScreen(pt.latitude, pt.longitude)
+                            val segColor = when (colorMode) {
+                                TrackColorMode.SPEED -> VektorColors.speedGradientColor(pt.speedMps)
+                                TrackColorMode.ALTITUDE -> VektorColors.altitudeGradientColor(pt.altitudeM, minAlt, maxAlt)
+                                TrackColorMode.GRADE -> VektorColors.gradeGradientColor(pt.gradePercent)
+                                TrackColorMode.MODE -> VektorColors.forTransportMode(pt.transportMode)
+                                TrackColorMode.ACCURACY -> VektorColors.accuracyGradientColor(pt.accuracyM)
+                                TrackColorMode.SOLID -> VektorColors.Cyan
+                            }
+                            drawLine(
+                                color = segColor,
+                                start = prev,
+                                end = cur,
+                                strokeWidth = 5f,
+                                cap = StrokeCap.Round
+                            )
+                            prev = cur
+                            idx += step
+                        }
+
+                        // Start & end markers
+                        val startOff = toScreen(pts.first().latitude, pts.first().longitude)
+                        val endOff = toScreen(pts.last().latitude, pts.last().longitude)
+                        drawCircle(VektorColors.Emerald, radius = 7f, center = startOff)
+                        drawCircle(Color.White, radius = 3f, center = startOff)
+                        drawCircle(VektorColors.Coral, radius = 7f, center = endOff)
+                        drawCircle(Color.White, radius = 3f, center = endOff)
+                    }
+                }
+
+                MapOverlayMode.HEATMAP -> {
+                    val hm = heatmap
+                    if (hm != null && hm.cells.isNotEmpty()) {
+                        val gridDim = 1 shl hm.gridZoom
+                        val cellPx = (worldPx / gridDim.toDouble()).toFloat().coerceIn(6f, 44f)
+                        for (cell in hm.cells) {
+                            val pos = normToScreen(cell.normalizedX, cell.normalizedY)
+                            if (pos.x < -48f || pos.x > w + 48f || pos.y < -48f || pos.y > h + 48f) continue
+                            val heatColor = when {
+                                cell.intensity > 0.78f -> Color(0xFFFF4081)
+                                cell.intensity > 0.55f -> Color(0xFFF59E0B)
+                                cell.intensity > 0.32f -> Color(0xFF10B981)
+                                else -> VektorColors.Cyan
+                            }
+                            drawCircle(
+                                color = heatColor.copy(alpha = 0.22f + 0.55f * cell.intensity),
+                                radius = cellPx * (0.9f + cell.intensity * 0.7f),
+                                center = pos
+                            )
+                        }
+                    }
+                }
+
+                MapOverlayMode.FOG_OF_WAR -> {
+                    // Dark tactical fog shroud
+                    drawRect(
+                        color = Color(0xCC02060B),
+                        topLeft = Offset.Zero,
+                        size = Size(w, h)
+                    )
+                    val fog = fogStats
+                    if (fog != null && fog.exploredCells.isNotEmpty()) {
+                        val gridDim = 1 shl fog.gridZoom
+                        val cellPx = (worldPx / gridDim.toDouble()).toFloat().coerceIn(5f, 52f)
+                        for (cell in fog.exploredCells) {
+                            val pos = normToScreen(cell.normalizedX, cell.normalizedY)
+                            if (pos.x < -50f || pos.x > w + 50f || pos.y < -50f || pos.y > h + 50f) continue
+                            // Glowing cleared exploration corridor
+                            drawCircle(
+                                color = VektorColors.Emerald.copy(alpha = 0.28f),
+                                radius = cellPx * 1.15f,
+                                center = pos
+                            )
+                            drawCircle(
+                                color = VektorColors.Cyan.copy(alpha = 0.65f),
+                                radius = cellPx * 0.55f,
+                                center = pos
+                            )
+                        }
+                    }
+                }
+            }
+
+            // 5. Playback Progress Highlight & Moving Heading Chevron
+            if (playbackTrackUpToIndex != null && playbackTrackUpToIndex.size >= 2) {
+                val pPath = Path()
+                playbackTrackUpToIndex.forEachIndexed { idx, pt ->
+                    val o = toScreen(pt.latitude, pt.longitude)
+                    if (idx == 0) pPath.moveTo(o.x, o.y) else pPath.lineTo(o.x, o.y)
+                }
+                drawPath(
+                    path = pPath,
+                    color = VektorColors.Amber,
+                    style = Stroke(width = 7f, cap = StrokeCap.Round, join = StrokeJoin.Round)
+                )
+            }
+            if (playbackPoint != null) {
+                val pOff = toScreen(playbackPoint.latitude, playbackPoint.longitude)
+                drawCircle(VektorColors.Amber.copy(alpha = 0.28f), radius = 26f, center = pOff)
+                rotate(degrees = playbackPoint.bearingDeg, pivot = pOff) {
+                    val chevron = Path().apply {
+                        moveTo(pOff.x, pOff.y - 16f)
+                        lineTo(pOff.x + 11f, pOff.y + 12f)
+                        lineTo(pOff.x, pOff.y + 6f)
+                        lineTo(pOff.x - 11f, pOff.y + 12f)
+                        close()
+                    }
+                    drawPath(chevron, color = VektorColors.Amber)
+                    drawPath(chevron, color = Color.White, style = Stroke(width = 2f))
+                }
+            }
+
+            // 6. Geotagged Waypoints
+            if (showWaypoints) {
+                for (wpt in waypoints) {
+                    val pos = toScreen(wpt.latitude, wpt.longitude)
+                    if (pos.x < -30f || pos.x > w + 30f || pos.y < -30f || pos.y > h + 30f) continue
+                    val pinColor = when (wpt.category) {
+                        com.vektorlog.gps.data.model.WaypointCategory.PARKING -> VektorColors.Sky
+                        com.vektorlog.gps.data.model.WaypointCategory.HAZARD -> VektorColors.Coral
+                        com.vektorlog.gps.data.model.WaypointCategory.CAMP -> VektorColors.Emerald
+                        else -> VektorColors.Amber
+                    }
+                    drawCircle(pinColor.copy(alpha = 0.25f), radius = 14f, center = pos)
+                    drawCircle(pinColor, radius = 7f, center = pos)
+                    drawCircle(Color.Black, radius = 2.5f, center = pos)
+                }
+            }
+
+            // 7. Live User Fix Dot + Accuracy Halo
+            if (currentLocation != null) {
+                val locOff = toScreen(currentLocation.latitude, currentLocation.longitude)
+                val mpp = GeoMath.metersPerPixel(currentLocation.latitude, viewport.zoom)
+                if (currentAccuracyM > 0f) {
+                    val accR = (currentAccuracyM / mpp).toFloat().coerceIn(10f, 160f)
+                    drawCircle(VektorColors.Cyan.copy(alpha = 0.14f), radius = accR, center = locOff)
+                    drawCircle(
+                        VektorColors.Cyan.copy(alpha = 0.45f),
+                        radius = accR,
+                        center = locOff,
+                        style = Stroke(width = 1.5f)
+                    )
+                }
+                rotate(degrees = currentBearingDeg, pivot = locOff) {
+                    val cone = Path().apply {
+                        moveTo(locOff.x, locOff.y - 20f)
+                        lineTo(locOff.x + 8f, locOff.y - 4f)
+                        lineTo(locOff.x - 8f, locOff.y - 4f)
+                        close()
+                    }
+                    drawPath(cone, color = VektorColors.Cyan)
+                }
+                drawCircle(Color.White, radius = 9f, center = locOff)
+                drawCircle(VektorColors.Cyan, radius = 6f, center = locOff)
+            }
+        }
+
+        // Scale bar overlay (bottom-left)
+        val mpp = GeoMath.metersPerPixel(viewport.centerLat, viewport.zoom)
+        val scaleMeters = (mpp * 90.0).roundToInt().coerceAtLeast(1)
+        val scaleText = if (scaleMeters >= 1000) {
+            String.format(Locale.US, "%.1f km", scaleMeters / 1000.0)
+        } else {
+            "$scaleMeters m"
+        }
+        Text(
+            text = "Z${String.format(Locale.US, "%.1f", viewport.zoom)} • $scaleText",
+            color = Color(0xFFCCE6F4),
+            fontSize = 10.sp,
+            modifier = Modifier
+                .align(Alignment.BottomStart)
+                .padding(8.dp)
+                .background(Color(0xAA040A12), RoundedCornerShape(8.dp))
+                .padding(horizontal = 8.dp, vertical = 3.dp)
+        )
+    }
+}

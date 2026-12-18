@@ -1,0 +1,484 @@
+package com.vektorlog.gps.ui.map
+
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.AddLocationAlt
+import androidx.compose.material.icons.filled.CenterFocusStrong
+import androidx.compose.material.icons.filled.MyLocation
+import androidx.compose.material.icons.filled.Pause
+import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.Checkbox
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FloatingActionButton
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Slider
+import androidx.compose.material3.SmallFloatingActionButton
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.vektorlog.gps.R
+import com.vektorlog.gps.VektorLogContainer
+import com.vektorlog.gps.data.local.TrackPointEntity
+import com.vektorlog.gps.data.model.MapOverlayMode
+import com.vektorlog.gps.data.model.MapStyleMode
+import com.vektorlog.gps.data.model.PlaceCategory
+import com.vektorlog.gps.data.model.TrackColorMode
+import com.vektorlog.gps.data.prefs.VektorLogSettings
+import com.vektorlog.gps.domain.FogOfWarEngine
+import com.vektorlog.gps.domain.GeoMath
+import com.vektorlog.gps.domain.GeoPoint
+import com.vektorlog.gps.domain.HeatmapEngine
+import com.vektorlog.gps.ui.components.MapViewportState
+import com.vektorlog.gps.ui.components.VektorMapCanvas
+import com.vektorlog.gps.ui.theme.VektorColors
+import com.vektorlog.gps.util.FormatUtils
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import kotlin.math.ln
+import kotlin.math.max
+
+@Composable
+fun MapScreen(
+    container: VektorLogContainer,
+    modifier: Modifier = Modifier
+) {
+    val scope = rememberCoroutineScope()
+    val repo = container.trackingRepository
+    val settings by container.settingsRepository.settingsFlow.collectAsStateWithLifecycle(VektorLogSettings())
+    val telemetry by repo.liveTelemetry.collectAsStateWithLifecycle()
+    val allPointCoords by repo.allPointCoordsFlow.collectAsStateWithLifecycle(initialValue = emptyList())
+    val activePoints by repo.activeTrackPoints.collectAsStateWithLifecycle()
+    val allTracks by repo.allTracksFlow.collectAsStateWithLifecycle(initialValue = emptyList())
+    val waypoints by repo.allWaypointsFlow.collectAsStateWithLifecycle(initialValue = emptyList())
+    val savedPlaces by repo.allPlacesFlow.collectAsStateWithLifecycle(initialValue = emptyList())
+
+    var overlayMode by remember { mutableStateOf(MapOverlayMode.TRACKS) }
+    var viewport by remember { mutableStateOf(MapViewportState(zoom = 13.5)) }
+    var initializedCenter by remember { mutableStateOf(false) }
+
+    // Playback state (replays either active track or most recent recorded track!)
+    var playbackPoints by remember { mutableStateOf<List<TrackPointEntity>>(emptyList()) }
+    var playbackPlaying by remember { mutableStateOf(false) }
+    var playbackIndex by remember { mutableIntStateOf(0) }
+    var playbackSpeedMult by remember { mutableIntStateOf(5) }
+    var showPlaybackBar by remember { mutableStateOf(false) }
+
+    var showSavePlaceDialog by remember { mutableStateOf(false) }
+    var placeName by remember { mutableStateOf("") }
+    var placeIsPrivacy by remember { mutableStateOf(false) }
+    var placeRadius by remember { mutableFloatStateOf(150f) }
+
+    // Load latest track points for playback if activePoints is empty
+    val latestTrackId = allTracks.firstOrNull()?.id
+    LaunchedEffect(activePoints.size, latestTrackId) {
+        playbackPoints = if (activePoints.size >= 2) {
+            activePoints
+        } else if (latestTrackId != null) {
+            withContext(Dispatchers.IO) { repo.getPointsForTrack(latestTrackId) }
+        } else {
+            emptyList()
+        }
+        if (playbackIndex >= playbackPoints.size) playbackIndex = 0
+    }
+
+    // Center once on GPS fix or first track point
+    LaunchedEffect(telemetry.hasFix, allPointCoords.size) {
+        if (!initializedCenter) {
+            if (telemetry.hasFix) {
+                viewport = viewport.copy(centerLat = telemetry.latitude, centerLon = telemetry.longitude, zoom = 15.0)
+                initializedCenter = true
+            } else if (allPointCoords.isNotEmpty()) {
+                val last = allPointCoords.last()
+                viewport = viewport.copy(centerLat = last.latitude, centerLon = last.longitude, zoom = 13.5)
+                initializedCenter = true
+            }
+        }
+    }
+
+    // Group historical coords into track segments for rendering
+    val groupedTracks = remember(allPointCoords, activePoints) {
+        val byTrack = allPointCoords.groupBy { it.trackId }.values.map { list ->
+            list.map {
+                TrackPointEntity(
+                    trackId = it.trackId,
+                    timestampMs = it.timestampMs,
+                    latitude = it.latitude,
+                    longitude = it.longitude,
+                    altitudeM = it.altitudeM,
+                    speedMps = it.speedMps
+                )
+            }
+        }
+        if (activePoints.size >= 2 && byTrack.none { it.firstOrNull()?.trackId == activePoints.first().trackId }) {
+            byTrack + listOf(activePoints)
+        } else {
+            byTrack
+        }
+    }
+
+    val heatmap = remember(allPointCoords, overlayMode) {
+        if (overlayMode == MapOverlayMode.HEATMAP) HeatmapEngine.build(allPointCoords, gridZoom = 15) else null
+    }
+
+    val fogStats = remember(allPointCoords, overlayMode) {
+        if (overlayMode == MapOverlayMode.FOG_OF_WAR) FogOfWarEngine.compute(allPointCoords) else null
+    }
+
+    // Playback animation ticker
+    LaunchedEffect(playbackPlaying, playbackSpeedMult, playbackPoints.size) {
+        if (playbackPlaying && playbackPoints.size >= 2) {
+            while (playbackPlaying) {
+                delay((320L / playbackSpeedMult).coerceAtLeast(16L))
+                val next = playbackIndex + 1
+                if (next >= playbackPoints.size) {
+                    playbackPlaying = false
+                } else {
+                    playbackIndex = next
+                    val pt = playbackPoints[next]
+                    viewport = viewport.copy(centerLat = pt.latitude, centerLon = pt.longitude)
+                }
+            }
+        }
+    }
+
+    val activePlaybackPoint = if (showPlaybackBar && playbackPoints.isNotEmpty()) {
+        playbackPoints[playbackIndex.coerceIn(0, playbackPoints.lastIndex)]
+    } else null
+
+    val playbackTrail = if (showPlaybackBar && playbackPoints.size >= 2) {
+        playbackPoints.subList(0, (playbackIndex + 1).coerceIn(1, playbackPoints.size))
+    } else null
+
+    Box(modifier = modifier.fillMaxSize()) {
+        VektorMapCanvas(
+            viewport = viewport,
+            onViewportChange = { viewport = it },
+            trackSegments = groupedTracks,
+            mapStyle = settings.mapStyleMode,
+            onlineTilesAllowed = settings.onlineTilesAllowed,
+            tileCacheManager = container.mapTileCacheManager,
+            overlayMode = overlayMode,
+            colorMode = settings.trackColorMode,
+            heatmap = heatmap,
+            fogStats = fogStats,
+            waypoints = waypoints,
+            savedPlaces = savedPlaces,
+            currentLocation = if (telemetry.hasFix) GeoPoint(telemetry.latitude, telemetry.longitude) else null,
+            currentAccuracyM = telemetry.accuracyM,
+            currentBearingDeg = telemetry.bearingDeg,
+            playbackPoint = activePlaybackPoint,
+            playbackTrackUpToIndex = playbackTrail,
+            modifier = Modifier.fillMaxSize()
+        )
+
+        // Top floating overlay controls: Overlay Mode + Style + Color Gradient
+        Column(
+            modifier = Modifier
+                .align(Alignment.TopCenter)
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                FilterChip(
+                    selected = overlayMode == MapOverlayMode.TRACKS,
+                    onClick = { overlayMode = MapOverlayMode.TRACKS },
+                    label = { Text(stringResource(R.string.map_layer_tracks), fontSize = 12.sp) }
+                )
+                FilterChip(
+                    selected = overlayMode == MapOverlayMode.HEATMAP,
+                    onClick = { overlayMode = MapOverlayMode.HEATMAP },
+                    label = { Text(stringResource(R.string.map_layer_heatmap), fontSize = 12.sp) }
+                )
+                FilterChip(
+                    selected = overlayMode == MapOverlayMode.FOG_OF_WAR,
+                    onClick = { overlayMode = MapOverlayMode.FOG_OF_WAR },
+                    label = { Text(stringResource(R.string.map_layer_fog), fontSize = 12.sp) }
+                )
+                if (playbackPoints.size >= 2) {
+                    FilterChip(
+                        selected = showPlaybackBar,
+                        onClick = {
+                            showPlaybackBar = !showPlaybackBar
+                            if (!showPlaybackBar) playbackPlaying = false
+                        },
+                        label = { Text("▶ Replay", fontSize = 12.sp) }
+                    )
+                }
+            }
+
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                // Map style pills
+                val styles = listOf(
+                    MapStyleMode.OFFLINE_TACTICAL to stringResource(R.string.map_style_offline),
+                    MapStyleMode.CARTO_DARK to stringResource(R.string.map_style_dark),
+                    MapStyleMode.OSM_STANDARD to stringResource(R.string.map_style_osm),
+                    MapStyleMode.OPEN_TOPO to stringResource(R.string.map_style_topo)
+                )
+                styles.forEach { (style, label) ->
+                    FilterChip(
+                        selected = settings.mapStyleMode == style,
+                        onClick = {
+                            scope.launch {
+                                if (style.requiresNetwork && !settings.onlineTilesAllowed) {
+                                    container.settingsRepository.setOnlineTilesAllowed(true)
+                                }
+                                container.settingsRepository.setMapStyleMode(style)
+                            }
+                        },
+                        label = { Text(label, fontSize = 11.sp) }
+                    )
+                }
+            }
+
+            if (overlayMode == MapOverlayMode.TRACKS) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    TrackColorMode.entries.forEach { mode ->
+                        FilterChip(
+                            selected = settings.trackColorMode == mode,
+                            onClick = { scope.launch { container.settingsRepository.setTrackColorMode(mode) } },
+                            label = { Text(mode.name, fontSize = 10.sp) }
+                        )
+                    }
+                }
+            } else if (overlayMode == MapOverlayMode.FOG_OF_WAR && fogStats != null) {
+                Text(
+                    text = "Fog Cleared: ${fogStats.uniqueCellCount} cells • ${FormatUtils.formatAreaKm2(fogStats.exploredAreaKm2)} • Lv.${fogStats.explorerLevel} ${fogStats.rankTitleKey}",
+                    color = VektorColors.Emerald,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Bold,
+                    modifier = Modifier
+                        .background(Color(0xCC040A12), RoundedCornerShape(10.dp))
+                        .padding(horizontal = 10.dp, vertical = 5.dp)
+                )
+            }
+        }
+
+        // Right-side map utility FABs (My Location, Fit Bounds, Save Place Here)
+        Column(
+            modifier = Modifier
+                .align(Alignment.CenterEnd)
+                .padding(end = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            SmallFloatingActionButton(
+                onClick = {
+                    if (telemetry.hasFix) {
+                        viewport = viewport.copy(centerLat = telemetry.latitude, centerLon = telemetry.longitude, zoom = 16.0)
+                    }
+                },
+                containerColor = Color(0xDD0A141E),
+                contentColor = VektorColors.Cyan
+            ) {
+                Icon(Icons.Default.MyLocation, contentDescription = "Center")
+            }
+            SmallFloatingActionButton(
+                onClick = {
+                    val pts = allPointCoords.map { GeoPoint(it.latitude, it.longitude) }
+                    val bounds = GeoMath.computeBounds(pts)
+                    if (bounds != null) {
+                        val latSpan = max(0.002, bounds.maxLat - bounds.minLat)
+                        val lonSpan = max(0.002, bounds.maxLon - bounds.minLon)
+                        val fitZoom = (ln(360.0 / max(latSpan, lonSpan)) / ln(2.0) - 0.5).coerceIn(3.0, 17.0)
+                        viewport = MapViewportState(bounds.centerLat, bounds.centerLon, fitZoom)
+                    }
+                },
+                containerColor = Color(0xDD0A141E),
+                contentColor = VektorColors.Emerald
+            ) {
+                Icon(Icons.Default.CenterFocusStrong, contentDescription = "Fit Bounds")
+            }
+            SmallFloatingActionButton(
+                onClick = {
+                    placeName = ""
+                    placeIsPrivacy = false
+                    placeRadius = 150f
+                    showSavePlaceDialog = true
+                },
+                containerColor = Color(0xDD0A141E),
+                contentColor = VektorColors.Amber
+            ) {
+                Icon(Icons.Default.AddLocationAlt, contentDescription = "Save Place")
+            }
+        }
+
+        // Interactive Playback Scrubber Bar at bottom
+        if (showPlaybackBar && playbackPoints.size >= 2 && activePlaybackPoint != null) {
+            Card(
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .fillMaxWidth()
+                    .padding(12.dp),
+                colors = CardDefaults.cardColors(containerColor = Color(0xEE081018)),
+                border = BorderStroke(1.dp, VektorColors.Amber.copy(alpha = 0.6f)),
+                shape = RoundedCornerShape(18.dp)
+            ) {
+                Column(Modifier.padding(12.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            IconButton(onClick = {
+                                if (playbackIndex >= playbackPoints.lastIndex) playbackIndex = 0
+                                playbackPlaying = !playbackPlaying
+                            }) {
+                                Icon(
+                                    imageVector = if (playbackPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
+                                    contentDescription = "Play/Pause",
+                                    tint = VektorColors.Amber
+                                )
+                            }
+                            Column {
+                                Text(
+                                    text = "${FormatUtils.formatSpeed(activePlaybackPoint.speedMps, settings.unitSystem)} • " +
+                                        FormatUtils.formatAltitude(activePlaybackPoint.altitudeM, settings.unitSystem),
+                                    color = Color.White,
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 13.sp
+                                )
+                                Text(
+                                    text = "${FormatUtils.formatTime(activePlaybackPoint.timestampMs)} • ${activePlaybackPoint.transportMode.name}",
+                                    color = Color(0xFF9FB3C4),
+                                    fontSize = 11.sp
+                                )
+                            }
+                        }
+                        TextButton(onClick = {
+                            playbackSpeedMult = when (playbackSpeedMult) {
+                                1 -> 2
+                                2 -> 5
+                                5 -> 15
+                                15 -> 60
+                                else -> 1
+                            }
+                        }) {
+                            Text("${playbackSpeedMult}×", color = VektorColors.Cyan, fontWeight = FontWeight.Bold)
+                        }
+                    }
+                    Slider(
+                        value = playbackIndex.toFloat(),
+                        onValueChange = {
+                            playbackIndex = it.toInt().coerceIn(0, playbackPoints.lastIndex)
+                            val p = playbackPoints[playbackIndex]
+                            viewport = viewport.copy(centerLat = p.latitude, centerLon = p.longitude)
+                        },
+                        valueRange = 0f..playbackPoints.lastIndex.toFloat()
+                    )
+                }
+            }
+        }
+    }
+
+    if (showSavePlaceDialog) {
+        AlertDialog(
+            onDismissRequest = { showSavePlaceDialog = false },
+            title = { Text(stringResource(R.string.map_save_place_here)) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = GeoMath.formatCoordinate(viewport.centerLat, viewport.centerLon, settings.coordinateFormat),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = VektorColors.Cyan
+                    )
+                    OutlinedTextField(
+                        value = placeName,
+                        onValueChange = { placeName = it },
+                        label = { Text("Name (e.g. Home, Office, Trailhead)") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    Text("Radius: ${placeRadius.toInt()} m", fontSize = 12.sp)
+                    Slider(
+                        value = placeRadius,
+                        onValueChange = { placeRadius = it },
+                        valueRange = 50f..1500f
+                    )
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Checkbox(checked = placeIsPrivacy, onCheckedChange = { placeIsPrivacy = it })
+                        Text(stringResource(R.string.place_privacy_zone), fontSize = 13.sp)
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    scope.launch {
+                        repo.addSavedPlace(
+                            name = placeName.ifBlank { "Saved Place" },
+                            category = if (placeIsPrivacy) PlaceCategory.HOME else PlaceCategory.FAVORITE,
+                            latitude = viewport.centerLat,
+                            longitude = viewport.centerLon,
+                            radiusMeters = placeRadius,
+                            isPrivacyZone = placeIsPrivacy,
+                            notifyOnEnter = !placeIsPrivacy,
+                            notifyOnExit = false
+                        )
+                    }
+                    showSavePlaceDialog = false
+                }) {
+                    Text(stringResource(R.string.action_save))
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showSavePlaceDialog = false }) {
+                    Text(stringResource(R.string.action_cancel))
+                }
+            }
+        )
+    }
+}

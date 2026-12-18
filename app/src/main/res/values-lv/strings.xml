@@ -1,0 +1,146 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">VektorLog</string>
+    <string name="widget_name">VektorLog GPS Monitors</string>
+    <string name="widget_description">Reāllaika GPS ātrums, distance, satelītu skaits un ātrā ieraksta vadība.</string>
+
+    <!-- Navigation -->
+    <string name="nav_live">Šobrīd</string>
+    <string name="nav_map">Karte</string>
+    <string name="nav_timeline">Vēsture</string>
+    <string name="nav_insights">Analītika</string>
+    <string name="nav_settings">Iestatījumi</string>
+
+    <!-- Shortcuts -->
+    <string name="shortcut_start_tracking">Sākt ierakstu</string>
+    <string name="shortcut_park_car">Auto stāvvieta</string>
+    <string name="shortcut_open_map">Atvērt karti</string>
+    <string name="shortcut_open_timeline">Dienas laika josla</string>
+
+    <!-- Notifications & Status -->
+    <string name="notif_channel_tracking">Aktīva GPS izsekošana</string>
+    <string name="notif_channel_tracking_desc">Pastāvīgs telemetrijas paziņojums maršruta ieraksta laikā.</string>
+    <string name="notif_channel_alerts">Ģeozonu un drošības brīdinājumi</string>
+    <string name="notif_channel_alerts_desc">Augstas prioritātes brīdinājumi par ierašanos, aizbraukšanu un zemu bateriju.</string>
+    <string name="notif_acquiring_gnss">Meklē GNSS satelītu signālu…</string>
+    <string name="notif_low_battery_stop_title">VektorLog zemas baterijas apturēšana</string>
+    <string name="notif_low_battery_stop_body">Maršruts droši saglabāts un apturēts pie %1$d%% baterijas.</string>
+    <string name="status_recording">Ieraksta</string>
+    <string name="status_paused">Pauzēts</string>
+    <string name="status_auto_paused">Auto-pauze</string>
+    <string name="status_ready">Gatavs</string>
+    <string name="geofence_entered">Ieradās</string>
+    <string name="geofence_exited">Devās prom</string>
+
+    <!-- Core Actions -->
+    <string name="action_start">Sākt</string>
+    <string name="action_pause">Pauze</string>
+    <string name="action_resume">Turpināt</string>
+    <string name="action_stop">Apturēt</string>
+    <string name="action_pin">Atzīme</string>
+    <string name="action_park_car">Auto vieta</string>
+    <string name="action_hide_hud">Slēpt HUD</string>
+    <string name="action_save">Saglabāt</string>
+    <string name="action_cancel">Atcelt</string>
+    <string name="action_delete">Dzēst</string>
+    <string name="action_export">Eksportēt</string>
+    <string name="action_import">Importēt</string>
+    <string name="action_share_card">Dalīties ar OLED kartīti</string>
+    <string name="action_edit">Rediģēt</string>
+    <string name="action_close">Aizvērt</string>
+
+    <!-- Waypoints -->
+    <string name="waypoint_parked_car">Novietotais auto</string>
+    <string name="waypoint_quick_pin">Maršruta punkts</string>
+    <string name="waypoint_dialog_title">Pievienot ģeopunktu</string>
+    <string name="waypoint_title_hint">Nosaukums (piem., Taka, Stāvvieta)</string>
+    <string name="waypoint_note_hint">Piezīme (neobligāti)</string>
+
+    <!-- Live Screen -->
+    <string name="live_title">Reāllaika telemetrija</string>
+    <string name="live_speed">Ātrums</string>
+    <string name="live_distance">Distance</string>
+    <string name="live_duration">Ilgums</string>
+    <string name="live_altitude">Augstums</string>
+    <string name="live_avg_speed">Vid. ātrums</string>
+    <string name="live_max_speed">Maks. ātrums</string>
+    <string name="live_elev_gain">Kāpums</string>
+    <string name="live_accuracy">Precizitāte</string>
+    <string name="live_grade">Slīpums</string>
+    <string name="live_points">Punkti</string>
+    <string name="live_filtered">Filtrēti</string>
+    <string name="live_gnss_skyplot">GNSS satelītu radars</string>
+    <string name="live_backtrack_radar">Atgriešanās radars</string>
+    <string name="live_barometer">Barometriskais altimetrs</string>
+    <string name="live_baro_storm">Konstatēts straujš spiediena kritums</string>
+    <string name="live_interrupted_banner">Iepriekšējais ieraksts tika pārtraukts pēc ierīces pārstartēšanas.</string>
+    <string name="live_resume_session">Turpināt maršrutu</string>
+    <string name="live_permission_needed">Lai ierakstītu GPS telemetriju, nepieciešama atrašanās vietas atļauja.</string>
+    <string name="live_grant_permission">Piešķirt atļauju</string>
+    <string name="live_no_fix">Gaida GPS signālu…</string>
+
+    <!-- Map Screen -->
+    <string name="map_layer_tracks">Maršruti</string>
+    <string name="map_layer_heatmap">Siltumkarte</string>
+    <string name="map_layer_fog">Miglas karte</string>
+    <string name="map_style_offline">Bezsaistes režģis</string>
+    <string name="map_style_dark">Tumšā karte</string>
+    <string name="map_style_osm">OSM</string>
+    <string name="map_style_topo">Topo</string>
+    <string name="map_playback_title">Maršruta atskaņošana</string>
+    <string name="map_save_place_here">Saglabāt vietu šeit</string>
+
+    <!-- Timeline & Track Detail -->
+    <string name="timeline_tab_daily">Dienas josla</string>
+    <string name="timeline_tab_tracks">Visi maršruti</string>
+    <string name="timeline_empty_day">Šajā datumā nav reģistrēta atrašanās vietas vēsture.</string>
+    <string name="timeline_empty_tracks">Vēl nav maršrutu. Sāc ierakstu sadaļā Šobrīd vai importē GPX / Google Timeline JSON iestatījumos.</string>
+    <string name="timeline_stay_label">Pietura</string>
+    <string name="timeline_merge_selected">Apvienot (%1$d)</string>
+    <string name="timeline_search_hint">Meklēt maršrutus, piezīmes, birkas…</string>
+    <string name="track_detail_analytics">Telemetrija un posmi</string>
+    <string name="track_detail_toolkit">Maršruta rīkkopa</string>
+    <string name="track_toolkit_simplify">Vienkāršot (Douglas-Peucker)</string>
+    <string name="track_toolkit_outliers">Noņemt GPS lēcienus</string>
+    <string name="track_toolkit_trim">Apgriezt sākumu / beigas (10%)</string>
+    <string name="track_toolkit_split">Sadalīt uz pusēm</string>
+    <string name="track_detail_splits">Distances posmi</string>
+    <string name="track_detail_moving_stopped">Kustībā pret apstājies</string>
+
+    <!-- Insights & Places -->
+    <string name="insights_title">Super-Track Analītika</string>
+    <string name="insights_fog_rank">Pasaules pētnieks (Miglas karte)</string>
+    <string name="insights_last_7_days">Pēdējās 7 dienas</string>
+    <string name="insights_mode_breakdown">Transporta veidi</string>
+    <string name="insights_records">Personīgie rekordi</string>
+    <string name="insights_places_title">Saglabātās vietas un privātuma zonas</string>
+    <string name="insights_add_place">Pievienot vietu</string>
+    <string name="insights_geofence_log">Pēdējie ģeozonu notikumi</string>
+    <string name="place_privacy_zone">Privātuma zona (slēpt eksportā)</string>
+    <string name="place_notify_enter">Paziņot par ierašanos</string>
+    <string name="place_notify_exit">Paziņot par izbraukšanu</string>
+
+    <!-- Settings -->
+    <string name="settings_title">Iestatījumi</string>
+    <string name="settings_section_tracking">GPS dzinējs un profili</string>
+    <string name="settings_section_filtering">Signāla filtrēšana un sensori</string>
+    <string name="settings_section_automation">Auto-pauze un baterijas aizsardzība</string>
+    <string name="settings_section_map_privacy">Karte un privātums</string>
+    <string name="settings_section_appearance">Izskats, mērvienības un valoda</string>
+    <string name="settings_section_data">Universālais imports un rezerves kopija</string>
+    <string name="settings_section_diagnostics">Fona darbības diagnostika</string>
+    <string name="settings_import_file">Importēt GPX / KML / GeoJSON / Google Timeline</string>
+    <string name="settings_export_backup">Eksportēt pilnu JSON kopiju</string>
+    <string name="settings_clear_tiles">Notīrīt kartes flīžu kešu</string>
+    <string name="settings_battery_unrestricted">Baterijas optimizācijas izņēmums</string>
+
+    <!-- Onboarding -->
+    <string name="onboarding_step1_title">Pārvaldi savu pārvietošanās vēsturi</string>
+    <string name="onboarding_step1_body">VektorLog ir 100% lokāla GPS super-izsekošanas lietotne: reāllaika GNSS radars, Kalmana filtrs, Miglas karte, siltumkartes, atskaņošana un Google Timeline JSON imports bez kontiem.</string>
+    <string name="onboarding_step2_title">Stabils fona ieraksts</string>
+    <string name="onboarding_step2_body">Piešķir precīzas atrašanās vietas, paziņojumu un neierobežotas baterijas atļaujas, lai Android nepārtrauktu ierakstu ar izslēgtu ekrānu.</string>
+    <string name="onboarding_step3_title">Pielāgo savu profilu</string>
+    <string name="onboarding_step3_body">Izvēlies noklusējuma izsekošanas profilu, mērvienības un OLED tēmu. Visu var mainīt jebkurā laikā iestatījumos.</string>
+    <string name="onboarding_next">Turpināt</string>
+    <string name="onboarding_finish">Palaist VektorLog</string>
+</resources>

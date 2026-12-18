@@ -1,0 +1,441 @@
+package com.vektorlog.gps.data.repository
+
+import android.content.Context
+import androidx.room.withTransaction
+import com.vektorlog.gps.data.local.GeofenceEventEntity
+import com.vektorlog.gps.data.local.PointCoordProjection
+import com.vektorlog.gps.data.local.SavedPlaceDao
+import com.vektorlog.gps.data.local.SavedPlaceEntity
+import com.vektorlog.gps.data.local.TrackDao
+import com.vektorlog.gps.data.local.TrackEntity
+import com.vektorlog.gps.data.local.TrackPointEntity
+import com.vektorlog.gps.data.local.VektorLogDatabase
+import com.vektorlog.gps.data.local.WaypointDao
+import com.vektorlog.gps.data.local.WaypointEntity
+import com.vektorlog.gps.data.model.BarometerSnapshot
+import com.vektorlog.gps.data.model.GnssSnapshot
+import com.vektorlog.gps.data.model.LiveLocationTelemetry
+import com.vektorlog.gps.data.model.PlaceCategory
+import com.vektorlog.gps.data.model.TrackingState
+import com.vektorlog.gps.data.model.TransportMode
+import com.vektorlog.gps.data.model.WaypointCategory
+import com.vektorlog.gps.data.prefs.SettingsRepository
+import com.vektorlog.gps.domain.ExportPayload
+import com.vektorlog.gps.domain.ImportResult
+import com.vektorlog.gps.domain.TrackEditorEngine
+import com.vektorlog.gps.domain.TrackExporter
+import com.vektorlog.gps.domain.TrackImporter
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+
+class TrackingRepository(
+    private val context: Context,
+    private val database: VektorLogDatabase,
+    private val trackDao: TrackDao,
+    private val waypointDao: WaypointDao,
+    private val savedPlaceDao: SavedPlaceDao,
+    private val settingsRepository: SettingsRepository
+) {
+    private val _trackingState = MutableStateFlow(TrackingState.IDLE)
+    val trackingState: StateFlow<TrackingState> = _trackingState.asStateFlow()
+
+    private val _isServiceRunning = MutableStateFlow(false)
+    val isServiceRunning: StateFlow<Boolean> = _isServiceRunning.asStateFlow()
+
+    private val _liveTelemetry = MutableStateFlow(LiveLocationTelemetry())
+    val liveTelemetry: StateFlow<LiveLocationTelemetry> = _liveTelemetry.asStateFlow()
+
+    private val _gnssSnapshot = MutableStateFlow(GnssSnapshot())
+    val gnssSnapshot: StateFlow<GnssSnapshot> = _gnssSnapshot.asStateFlow()
+
+    private val _barometerSnapshot = MutableStateFlow(BarometerSnapshot())
+    val barometerSnapshot: StateFlow<BarometerSnapshot> = _barometerSnapshot.asStateFlow()
+
+    private val _activeTrackPoints = MutableStateFlow<List<TrackPointEntity>>(emptyList())
+    val activeTrackPoints: StateFlow<List<TrackPointEntity>> = _activeTrackPoints.asStateFlow()
+
+    val allTracksFlow: Flow<List<TrackEntity>> = trackDao.observeAllTracks()
+    val allPointCoordsFlow: Flow<List<PointCoordProjection>> = trackDao.observeAllPointCoords()
+    val allWaypointsFlow: Flow<List<WaypointEntity>> = waypointDao.observeAllWaypoints()
+    val latestParkingWaypointFlow: Flow<WaypointEntity?> = waypointDao.observeLatestParkingWaypoint()
+    val allPlacesFlow: Flow<List<SavedPlaceEntity>> = savedPlaceDao.observeAllPlaces()
+    val recentGeofenceEventsFlow: Flow<List<GeofenceEventEntity>> = savedPlaceDao.observeRecentGeofenceEvents(50)
+
+    fun setServiceRunning(running: Boolean) {
+        _isServiceRunning.value = running
+    }
+
+    fun setTrackingState(state: TrackingState) {
+        _trackingState.value = state
+    }
+
+    fun updateLiveTelemetry(telemetry: LiveLocationTelemetry) {
+        _liveTelemetry.value = telemetry
+    }
+
+    fun updateGnssSnapshot(snapshot: GnssSnapshot) {
+        _gnssSnapshot.value = snapshot
+    }
+
+    fun updateBarometerSnapshot(snapshot: BarometerSnapshot) {
+        _barometerSnapshot.value = snapshot
+    }
+
+    fun appendActiveTrackPointInMemory(point: TrackPointEntity) {
+        val current = _activeTrackPoints.value
+        // Cap live in-memory trail at 8000 points for smooth Canvas rendering; full history is in Room
+        val updated = if (current.size >= 8000) current.drop(1) + point else current + point
+        _activeTrackPoints.value = updated
+    }
+
+    fun setActiveTrackPointsInMemory(points: List<TrackPointEntity>) {
+        _activeTrackPoints.value = points.takeLast(8000)
+    }
+
+    suspend fun startNewTrack(
+        profileName: String,
+        batteryPercent: Int,
+        customName: String? = null
+    ): TrackEntity {
+        val now = System.currentTimeMillis()
+        val label = customName?.takeIf { it.isNotBlank() } ?: defaultTrackName(now)
+        val entity = TrackEntity(
+            name = label,
+            startedAtMs = now,
+            isActive = true,
+            profileName = profileName,
+            batteryStartPct = batteryPercent
+        )
+        val id = trackDao.insertTrack(entity)
+        val saved = entity.copy(id = id)
+        _activeTrackPoints.value = emptyList()
+        settingsRepository.setTrackingInterrupted(false, id)
+        return saved
+    }
+
+    suspend fun recoverOrResumeActiveTrack(): Pair<TrackEntity, List<TrackPointEntity>>? {
+        val active = trackDao.getActiveTrack() ?: return null
+        val pts = trackDao.getPointsForTrack(active.id)
+        setActiveTrackPointsInMemory(pts)
+        return active to pts
+    }
+
+    suspend fun persistPoint(point: TrackPointEntity): Long {
+        val id = trackDao.insertPoint(point)
+        appendActiveTrackPointInMemory(point.copy(id = id))
+        return id
+    }
+
+    suspend fun updateTrack(track: TrackEntity) {
+        trackDao.updateTrack(track)
+    }
+
+    suspend fun finalizeActiveTrack(trackId: Long, batteryEndPct: Int?): TrackEntity? {
+        val existing = trackDao.getTrackById(trackId) ?: return null
+        val points = trackDao.getPointsForTrack(trackId)
+        val finalized = if (points.isEmpty()) {
+            existing.copy(
+                isActive = false,
+                endedAtMs = System.currentTimeMillis(),
+                batteryEndPct = batteryEndPct
+            )
+        } else {
+            TrackEditorEngine.recomputeTrackMetadata(
+                base = existing.copy(
+                    isActive = false,
+                    endedAtMs = points.last().timestampMs,
+                    batteryEndPct = batteryEndPct
+                ),
+                points = points
+            )
+        }
+        trackDao.updateTrack(finalized)
+        _activeTrackPoints.value = emptyList()
+        settingsRepository.setTrackingInterrupted(false, -1L)
+        return finalized
+    }
+
+    fun observeTrack(trackId: Long): Flow<TrackEntity?> = trackDao.observeTrackById(trackId)
+
+    fun observePointsForTrack(trackId: Long): Flow<List<TrackPointEntity>> = trackDao.observePointsForTrack(trackId)
+
+    fun observeWaypointsForTrack(trackId: Long): Flow<List<WaypointEntity>> = waypointDao.observeWaypointsForTrack(trackId)
+
+    fun observePointsInRange(startMs: Long, endMs: Long): Flow<List<TrackPointEntity>> =
+        trackDao.observePointsInRange(startMs, endMs)
+
+    suspend fun getTrackById(trackId: Long): TrackEntity? = trackDao.getTrackById(trackId)
+
+    suspend fun getPointsForTrack(trackId: Long): List<TrackPointEntity> = trackDao.getPointsForTrack(trackId)
+
+    suspend fun getWaypointsForTrack(trackId: Long): List<WaypointEntity> = waypointDao.getWaypointsForTrack(trackId)
+
+    suspend fun getAllTracks(): List<TrackEntity> = trackDao.getAllTracks()
+
+    suspend fun getAllPlaces(): List<SavedPlaceEntity> = savedPlaceDao.getAllPlaces()
+
+    suspend fun getPrivacyZones(): List<SavedPlaceEntity> = savedPlaceDao.getPrivacyZones()
+
+    suspend fun deleteTrack(trackId: Long) {
+        trackDao.deleteTrackById(trackId)
+    }
+
+    suspend fun updateTrackMetadata(
+        trackId: Long,
+        name: String,
+        notes: String,
+        tags: String,
+        mode: TransportMode
+    ) {
+        val existing = trackDao.getTrackById(trackId) ?: return
+        trackDao.updateTrack(
+            existing.copy(
+                name = name.trim().ifBlank { existing.name },
+                notes = notes.trim(),
+                tags = tags.trim(),
+                transportMode = mode
+            )
+        )
+    }
+
+    suspend fun addWaypoint(
+        latitude: Double,
+        longitude: Double,
+        altitudeM: Double,
+        title: String,
+        note: String = "",
+        category: WaypointCategory = WaypointCategory.POI,
+        trackId: Long? = _liveTelemetry.value.activeTrackId
+    ): Long {
+        val entity = WaypointEntity(
+            trackId = trackId,
+            timestampMs = System.currentTimeMillis(),
+            latitude = latitude,
+            longitude = longitude,
+            altitudeM = altitudeM,
+            title = title.trim().ifBlank { category.name },
+            note = note.trim(),
+            category = category
+        )
+        return waypointDao.insertWaypoint(entity)
+    }
+
+    suspend fun deleteWaypoint(id: Long) {
+        waypointDao.deleteWaypointById(id)
+    }
+
+    suspend fun addSavedPlace(
+        name: String,
+        category: PlaceCategory,
+        latitude: Double,
+        longitude: Double,
+        radiusMeters: Float,
+        isPrivacyZone: Boolean,
+        notifyOnEnter: Boolean,
+        notifyOnExit: Boolean
+    ): Long {
+        return savedPlaceDao.insertPlace(
+            SavedPlaceEntity(
+                name = name.trim().ifBlank { "Saved Place" },
+                category = category,
+                latitude = latitude,
+                longitude = longitude,
+                radiusMeters = radiusMeters.coerceIn(30f, 5000f),
+                isPrivacyZone = isPrivacyZone,
+                notifyOnEnter = notifyOnEnter,
+                notifyOnExit = notifyOnExit,
+                createdAtMs = System.currentTimeMillis()
+            )
+        )
+    }
+
+    suspend fun updateSavedPlace(place: SavedPlaceEntity) {
+        savedPlaceDao.updatePlace(place)
+    }
+
+    suspend fun deleteSavedPlace(id: Long) {
+        savedPlaceDao.deletePlaceById(id)
+    }
+
+    suspend fun recordGeofenceEvent(event: GeofenceEventEntity) {
+        savedPlaceDao.insertGeofenceEvent(event)
+        if (event.eventType == com.vektorlog.gps.data.model.GeofenceEventType.ENTER) {
+            savedPlaceDao.recordVisit(event.placeId, event.timestampMs)
+        }
+    }
+
+    // Track Post-Processing Toolkit (Simplify / Clean Outliers / Trim / Split / Merge)
+    suspend fun simplifyTrack(trackId: Long, toleranceMeters: Double): Int {
+        val track = trackDao.getTrackById(trackId) ?: return 0
+        val points = trackDao.getPointsForTrack(trackId)
+        val simplified = TrackEditorEngine.simplifyDouglasPeucker(points, toleranceMeters)
+        val removed = points.size - simplified.size
+        if (removed > 0) {
+            replaceTrackPoints(track, simplified)
+        }
+        return removed
+    }
+
+    suspend fun cleanTrackOutliers(trackId: Long): Int {
+        val track = trackDao.getTrackById(trackId) ?: return 0
+        val points = trackDao.getPointsForTrack(trackId)
+        val cleaned = TrackEditorEngine.removeOutliers(points)
+        val removed = points.size - cleaned.size
+        if (removed > 0) {
+            replaceTrackPoints(track, cleaned)
+        }
+        return removed
+    }
+
+    suspend fun trimTrack(trackId: Long, startFraction: Float, endFraction: Float): Int {
+        val track = trackDao.getTrackById(trackId) ?: return 0
+        val points = trackDao.getPointsForTrack(trackId)
+        if (points.size < 4) return 0
+        val s = (points.lastIndex * startFraction.coerceIn(0f, 0.9f)).toInt()
+        val e = (points.lastIndex * endFraction.coerceIn(0.1f, 1f)).toInt()
+        val trimmed = TrackEditorEngine.trim(points, s, e)
+        val removed = points.size - trimmed.size
+        if (removed > 0) {
+            replaceTrackPoints(track, trimmed)
+        }
+        return removed
+    }
+
+    suspend fun splitTrackAtFraction(trackId: Long, fraction: Float): Long? {
+        val track = trackDao.getTrackById(trackId) ?: return null
+        val points = trackDao.getPointsForTrack(trackId)
+        val splitIdx = (points.size * fraction.coerceIn(0.1f, 0.9f)).toInt()
+        val (firstHalf, secondHalf) = TrackEditorEngine.split(points, splitIdx) ?: return null
+
+        var newTrackId: Long? = null
+        database.withTransaction {
+            val updatedFirst = TrackEditorEngine.recomputeTrackMetadata(
+                base = track.copy(name = "${track.name} (Part 1)"),
+                points = firstHalf,
+                preserveManualMode = true
+            )
+            trackDao.deletePointsForTrack(track.id)
+            trackDao.insertPoints(firstHalf.map { it.copy(id = 0L, trackId = track.id) })
+            trackDao.updateTrack(updatedFirst)
+
+            val secondBase = TrackEntity(
+                name = "${track.name} (Part 2)",
+                notes = track.notes,
+                tags = track.tags,
+                startedAtMs = secondHalf.first().timestampMs,
+                isActive = false,
+                transportMode = track.transportMode,
+                profileName = track.profileName
+            )
+            val secondId = trackDao.insertTrack(secondBase)
+            val secondWithId = TrackEditorEngine.recomputeTrackMetadata(
+                base = secondBase.copy(id = secondId),
+                points = secondHalf,
+                preserveManualMode = true
+            )
+            trackDao.insertPoints(secondHalf.map { it.copy(id = 0L, trackId = secondId) })
+            trackDao.updateTrack(secondWithId)
+            newTrackId = secondId
+        }
+        return newTrackId
+    }
+
+    suspend fun mergeTracks(trackIds: List<Long>, mergedName: String): Long? {
+        if (trackIds.size < 2) return null
+        val tracks = trackIds.mapNotNull { trackDao.getTrackById(it) }.sortedBy { it.startedAtMs }
+        if (tracks.size < 2) return null
+        val pointLists = tracks.map { trackDao.getPointsForTrack(it.id) }
+
+        var newId: Long? = null
+        database.withTransaction {
+            val base = TrackEntity(
+                name = mergedName.trim().ifBlank { "Merged Track (${tracks.size})" },
+                notes = tracks.mapNotNull { it.notes.takeIf(String::isNotBlank) }.joinToString(" | "),
+                startedAtMs = tracks.first().startedAtMs,
+                isActive = false,
+                profileName = "MERGED"
+            )
+            val id = trackDao.insertTrack(base)
+            val mergedPts = TrackEditorEngine.mergePoints(pointLists, id)
+            trackDao.insertPoints(mergedPts)
+            trackDao.updateTrack(TrackEditorEngine.recomputeTrackMetadata(base.copy(id = id), mergedPts))
+            newId = id
+        }
+        return newId
+    }
+
+    private suspend fun replaceTrackPoints(track: TrackEntity, newPoints: List<TrackPointEntity>) {
+        database.withTransaction {
+            trackDao.deletePointsForTrack(track.id)
+            trackDao.insertPoints(newPoints.map { it.copy(id = 0L, trackId = track.id) })
+            val updated = TrackEditorEngine.recomputeTrackMetadata(track, newPoints, preserveManualMode = true)
+            trackDao.updateTrack(updated)
+        }
+    }
+
+    // Export helpers
+    suspend fun exportTrack(trackId: Long, format: String, redactPrivacyZones: Boolean): ExportPayload? {
+        val track = trackDao.getTrackById(trackId) ?: return null
+        val points = trackDao.getPointsForTrack(trackId)
+        val waypoints = waypointDao.getWaypointsForTrack(trackId)
+        val places = if (redactPrivacyZones) savedPlaceDao.getPrivacyZones() else emptyList()
+        return when (format.uppercase(Locale.ROOT)) {
+            "GPX" -> TrackExporter.exportGpx(track, points, waypoints, places, redactPrivacyZones)
+            "KML" -> TrackExporter.exportKml(track, points, waypoints, places, redactPrivacyZones)
+            "GEOJSON" -> TrackExporter.exportGeoJson(track, points, waypoints, places, redactPrivacyZones)
+            "CSV" -> TrackExporter.exportCsv(track, points, places, redactPrivacyZones)
+            else -> TrackExporter.exportGpx(track, points, waypoints, places, redactPrivacyZones)
+        }
+    }
+
+    suspend fun exportFullBackup(): ExportPayload {
+        val tracks = trackDao.getAllTracks()
+        val pointsMap = tracks.associate { it.id to trackDao.getPointsForTrack(it.id) }
+        val waypoints = waypointDao.getAllWaypoints()
+        val places = savedPlaceDao.getAllPlaces()
+        return TrackExporter.exportFullBackupJson(tracks, pointsMap, waypoints, places)
+    }
+
+    suspend fun importContent(rawContent: String, fallbackName: String): ImportResult {
+        val result = TrackImporter.importAuto(rawContent, fallbackName)
+        if (result.tracks.isEmpty() && result.waypoints.isEmpty() && result.places.isEmpty()) {
+            return result
+        }
+        database.withTransaction {
+            var firstInsertedTrackId: Long? = null
+            for (bundle in result.tracks) {
+                val id = trackDao.insertTrack(bundle.track.copy(id = 0L, isActive = false))
+                if (firstInsertedTrackId == null) firstInsertedTrackId = id
+                trackDao.insertPoints(bundle.points.map { it.copy(id = 0L, trackId = id) })
+            }
+            if (result.waypoints.isNotEmpty()) {
+                waypointDao.insertWaypoints(
+                    result.waypoints.map { it.copy(id = 0L, trackId = it.trackId ?: firstInsertedTrackId) }
+                )
+            }
+            for (place in result.places) {
+                savedPlaceDao.insertPlace(place.copy(id = 0L))
+            }
+        }
+        return result
+    }
+
+    suspend fun runRetentionCleanup() {
+        val settings = settingsRepository.getCurrentSettings()
+        if (settings.retentionDays > 0) {
+            val cutoff = System.currentTimeMillis() - settings.retentionDays * 86_400_000L
+            trackDao.deleteTracksOlderThan(cutoff)
+            savedPlaceDao.pruneOldGeofenceEvents(cutoff)
+        }
+    }
+
+    private fun defaultTrackName(epochMs: Long): String {
+        val fmt = SimpleDateFormat("MMM dd • HH:mm", Locale.getDefault())
+        return "Track ${fmt.format(Date(epochMs))}"
+    }
+}

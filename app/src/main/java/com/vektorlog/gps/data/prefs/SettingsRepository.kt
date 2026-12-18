@@ -1,0 +1,285 @@
+package com.vektorlog.gps.data.prefs
+
+import android.content.Context
+import androidx.datastore.core.DataStore
+import androidx.datastore.preferences.core.Preferences
+import androidx.datastore.preferences.core.booleanPreferencesKey
+import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.floatPreferencesKey
+import androidx.datastore.preferences.core.intPreferencesKey
+import androidx.datastore.preferences.core.longPreferencesKey
+import androidx.datastore.preferences.core.stringPreferencesKey
+import androidx.datastore.preferences.preferencesDataStore
+import com.vektorlog.gps.data.model.AppThemeMode
+import com.vektorlog.gps.data.model.CoordinateFormat
+import com.vektorlog.gps.data.model.MapStyleMode
+import com.vektorlog.gps.data.model.TrackColorMode
+import com.vektorlog.gps.data.model.TrackingProfile
+import com.vektorlog.gps.data.model.UnitSystem
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
+
+private val Context.vektorDataStore: DataStore<Preferences> by preferencesDataStore(name = "vektorlog_prefs")
+
+data class VektorLogSettings(
+    val themeMode: AppThemeMode = AppThemeMode.OLED_BLACK,
+    val unitSystem: UnitSystem = UnitSystem.METRIC,
+    val coordinateFormat: CoordinateFormat = CoordinateFormat.DECIMAL_DEGREES,
+    val trackingProfile: TrackingProfile = TrackingProfile.BALANCED_SMART,
+    val customIntervalMs: Long = 5_000L,
+    val customMinDistanceM: Float = 8f,
+    val maxAccuracyMeters: Float = 50f,
+    val kalmanFilterEnabled: Boolean = true,
+    val antiDriftEnabled: Boolean = true,
+    val barometerFusionEnabled: Boolean = true,
+    val autoPauseEnabled: Boolean = true,
+    val autoPauseSpeedMps: Float = 0.45f,
+    val autoPauseDelaySec: Int = 45,
+    val autoSplitGapMinutes: Int = 30,
+    val lowBatteryGuardEnabled: Boolean = true,
+    val lowBatterySaverPct: Int = 20,
+    val lowBatteryStopPct: Int = 10,
+    val mapStyleMode: MapStyleMode = MapStyleMode.OFFLINE_TACTICAL,
+    val onlineTilesAllowed: Boolean = false,
+    val trackColorMode: TrackColorMode = TrackColorMode.SPEED,
+    val privacyRedactionOnExport: Boolean = true,
+    val floatingHudEnabled: Boolean = false,
+    val floatingHudClickThrough: Boolean = false,
+    val keepScreenOnLive: Boolean = false,
+    val geofenceAlertsEnabled: Boolean = true,
+    val autoResumeAfterBoot: Boolean = true,
+    val onboardingCompleted: Boolean = false,
+    val firstLaunchMs: Long = 0L,
+    val trackingWasInterrupted: Boolean = false,
+    val lastActiveTrackId: Long = -1L,
+    val retentionDays: Int = 0 // 0 = keep forever
+) {
+    fun effectiveIntervalMs(): Long = when (trackingProfile) {
+        TrackingProfile.CUSTOM -> customIntervalMs.coerceIn(1_000L, 120_000L)
+        else -> trackingProfile.defaultIntervalMs
+    }
+
+    fun effectiveMinDistanceM(): Float = when (trackingProfile) {
+        TrackingProfile.CUSTOM -> customMinDistanceM.coerceIn(0f, 500f)
+        else -> trackingProfile.minDistanceMeters
+    }
+
+    fun effectiveMaxAccuracyM(): Float = when (trackingProfile) {
+        TrackingProfile.CUSTOM -> maxAccuracyMeters.coerceIn(5f, 250f)
+        else -> trackingProfile.maxAccuracyMeters
+    }
+}
+
+class SettingsRepository(private val context: Context) {
+
+    private val syncPrefs = context.getSharedPreferences("vektorlog_sync_cache", Context.MODE_PRIVATE)
+
+    private object Keys {
+        val THEME_MODE = stringPreferencesKey("theme_mode")
+        val UNIT_SYSTEM = stringPreferencesKey("unit_system")
+        val COORD_FORMAT = stringPreferencesKey("coord_format")
+        val TRACKING_PROFILE = stringPreferencesKey("tracking_profile")
+        val CUSTOM_INTERVAL_MS = longPreferencesKey("custom_interval_ms")
+        val CUSTOM_MIN_DIST_M = floatPreferencesKey("custom_min_dist_m")
+        val MAX_ACCURACY_M = floatPreferencesKey("max_accuracy_m")
+        val KALMAN_ENABLED = booleanPreferencesKey("kalman_enabled")
+        val ANTI_DRIFT_ENABLED = booleanPreferencesKey("anti_drift_enabled")
+        val BARO_FUSION_ENABLED = booleanPreferencesKey("baro_fusion_enabled")
+        val AUTO_PAUSE_ENABLED = booleanPreferencesKey("auto_pause_enabled")
+        val AUTO_PAUSE_SPEED = floatPreferencesKey("auto_pause_speed")
+        val AUTO_PAUSE_DELAY_SEC = intPreferencesKey("auto_pause_delay_sec")
+        val AUTO_SPLIT_GAP_MIN = intPreferencesKey("auto_split_gap_min")
+        val LOW_BATT_GUARD = booleanPreferencesKey("low_batt_guard")
+        val LOW_BATT_SAVER_PCT = intPreferencesKey("low_batt_saver_pct")
+        val LOW_BATT_STOP_PCT = intPreferencesKey("low_batt_stop_pct")
+        val MAP_STYLE = stringPreferencesKey("map_style")
+        val ONLINE_TILES_ALLOWED = booleanPreferencesKey("online_tiles_allowed")
+        val TRACK_COLOR_MODE = stringPreferencesKey("track_color_mode")
+        val PRIVACY_REDACTION = booleanPreferencesKey("privacy_redaction")
+        val FLOATING_HUD = booleanPreferencesKey("floating_hud")
+        val FLOATING_HUD_CLICK_THROUGH = booleanPreferencesKey("floating_hud_click_through")
+        val KEEP_SCREEN_ON = booleanPreferencesKey("keep_screen_on")
+        val GEOFENCE_ALERTS = booleanPreferencesKey("geofence_alerts")
+        val AUTO_RESUME_BOOT = booleanPreferencesKey("auto_resume_boot")
+        val ONBOARDING_DONE = booleanPreferencesKey("onboarding_done")
+        val FIRST_LAUNCH_MS = longPreferencesKey("first_launch_ms")
+        val TRACKING_INTERRUPTED = booleanPreferencesKey("tracking_interrupted")
+        val LAST_ACTIVE_TRACK_ID = longPreferencesKey("last_active_track_id")
+        val RETENTION_DAYS = intPreferencesKey("retention_days")
+    }
+
+    val settingsFlow: Flow<VektorLogSettings> = context.vektorDataStore.data.map { prefs ->
+        VektorLogSettings(
+            themeMode = prefs[Keys.THEME_MODE]?.let { safeEnum(it, AppThemeMode.OLED_BLACK) }
+                ?: AppThemeMode.OLED_BLACK,
+            unitSystem = prefs[Keys.UNIT_SYSTEM]?.let { safeEnum(it, UnitSystem.METRIC) }
+                ?: UnitSystem.METRIC,
+            coordinateFormat = prefs[Keys.COORD_FORMAT]?.let { safeEnum(it, CoordinateFormat.DECIMAL_DEGREES) }
+                ?: CoordinateFormat.DECIMAL_DEGREES,
+            trackingProfile = prefs[Keys.TRACKING_PROFILE]?.let { safeEnum(it, TrackingProfile.BALANCED_SMART) }
+                ?: TrackingProfile.BALANCED_SMART,
+            customIntervalMs = prefs[Keys.CUSTOM_INTERVAL_MS] ?: 5_000L,
+            customMinDistanceM = prefs[Keys.CUSTOM_MIN_DIST_M] ?: 8f,
+            maxAccuracyMeters = prefs[Keys.MAX_ACCURACY_M] ?: 50f,
+            kalmanFilterEnabled = prefs[Keys.KALMAN_ENABLED] ?: true,
+            antiDriftEnabled = prefs[Keys.ANTI_DRIFT_ENABLED] ?: true,
+            barometerFusionEnabled = prefs[Keys.BARO_FUSION_ENABLED] ?: true,
+            autoPauseEnabled = prefs[Keys.AUTO_PAUSE_ENABLED] ?: true,
+            autoPauseSpeedMps = prefs[Keys.AUTO_PAUSE_SPEED] ?: 0.45f,
+            autoPauseDelaySec = prefs[Keys.AUTO_PAUSE_DELAY_SEC] ?: 45,
+            autoSplitGapMinutes = prefs[Keys.AUTO_SPLIT_GAP_MIN] ?: 30,
+            lowBatteryGuardEnabled = prefs[Keys.LOW_BATT_GUARD] ?: true,
+            lowBatterySaverPct = prefs[Keys.LOW_BATT_SAVER_PCT] ?: 20,
+            lowBatteryStopPct = prefs[Keys.LOW_BATT_STOP_PCT] ?: 10,
+            mapStyleMode = prefs[Keys.MAP_STYLE]?.let { safeEnum(it, MapStyleMode.OFFLINE_TACTICAL) }
+                ?: MapStyleMode.OFFLINE_TACTICAL,
+            onlineTilesAllowed = prefs[Keys.ONLINE_TILES_ALLOWED] ?: false,
+            trackColorMode = prefs[Keys.TRACK_COLOR_MODE]?.let { safeEnum(it, TrackColorMode.SPEED) }
+                ?: TrackColorMode.SPEED,
+            privacyRedactionOnExport = prefs[Keys.PRIVACY_REDACTION] ?: true,
+            floatingHudEnabled = prefs[Keys.FLOATING_HUD] ?: false,
+            floatingHudClickThrough = prefs[Keys.FLOATING_HUD_CLICK_THROUGH] ?: false,
+            keepScreenOnLive = prefs[Keys.KEEP_SCREEN_ON] ?: false,
+            geofenceAlertsEnabled = prefs[Keys.GEOFENCE_ALERTS] ?: true,
+            autoResumeAfterBoot = prefs[Keys.AUTO_RESUME_BOOT] ?: true,
+            onboardingCompleted = prefs[Keys.ONBOARDING_DONE] ?: false,
+            firstLaunchMs = prefs[Keys.FIRST_LAUNCH_MS] ?: 0L,
+            trackingWasInterrupted = prefs[Keys.TRACKING_INTERRUPTED] ?: false,
+            lastActiveTrackId = prefs[Keys.LAST_ACTIVE_TRACK_ID] ?: -1L,
+            retentionDays = prefs[Keys.RETENTION_DAYS] ?: 0
+        )
+    }
+
+    suspend fun getCurrentSettings(): VektorLogSettings = settingsFlow.first()
+
+    fun getCachedThemeMode(): AppThemeMode {
+        val raw = syncPrefs.getString("theme_mode", AppThemeMode.OLED_BLACK.name)
+        return safeEnum(raw, AppThemeMode.OLED_BLACK)
+    }
+
+    suspend fun recordFirstLaunchIfNeeded() {
+        context.vektorDataStore.edit { prefs ->
+            if ((prefs[Keys.FIRST_LAUNCH_MS] ?: 0L) == 0L) {
+                prefs[Keys.FIRST_LAUNCH_MS] = System.currentTimeMillis()
+            }
+        }
+    }
+
+    suspend fun setThemeMode(mode: AppThemeMode) {
+        syncPrefs.edit().putString("theme_mode", mode.name).apply()
+        context.vektorDataStore.edit { it[Keys.THEME_MODE] = mode.name }
+    }
+
+    suspend fun setUnitSystem(unitSystem: UnitSystem) {
+        context.vektorDataStore.edit { it[Keys.UNIT_SYSTEM] = unitSystem.name }
+    }
+
+    suspend fun setCoordinateFormat(format: CoordinateFormat) {
+        context.vektorDataStore.edit { it[Keys.COORD_FORMAT] = format.name }
+    }
+
+    suspend fun setTrackingProfile(profile: TrackingProfile) {
+        context.vektorDataStore.edit { it[Keys.TRACKING_PROFILE] = profile.name }
+    }
+
+    suspend fun setCustomTrackingParams(intervalMs: Long, minDistanceM: Float, maxAccuracyM: Float) {
+        context.vektorDataStore.edit {
+            it[Keys.CUSTOM_INTERVAL_MS] = intervalMs.coerceIn(1_000L, 120_000L)
+            it[Keys.CUSTOM_MIN_DIST_M] = minDistanceM.coerceIn(0f, 500f)
+            it[Keys.MAX_ACCURACY_M] = maxAccuracyM.coerceIn(5f, 250f)
+        }
+    }
+
+    suspend fun setKalmanFilterEnabled(enabled: Boolean) {
+        context.vektorDataStore.edit { it[Keys.KALMAN_ENABLED] = enabled }
+    }
+
+    suspend fun setAntiDriftEnabled(enabled: Boolean) {
+        context.vektorDataStore.edit { it[Keys.ANTI_DRIFT_ENABLED] = enabled }
+    }
+
+    suspend fun setBarometerFusionEnabled(enabled: Boolean) {
+        context.vektorDataStore.edit { it[Keys.BARO_FUSION_ENABLED] = enabled }
+    }
+
+    suspend fun setAutoPause(enabled: Boolean, speedMps: Float? = null, delaySec: Int? = null) {
+        context.vektorDataStore.edit {
+            it[Keys.AUTO_PAUSE_ENABLED] = enabled
+            if (speedMps != null) it[Keys.AUTO_PAUSE_SPEED] = speedMps.coerceIn(0.1f, 3.0f)
+            if (delaySec != null) it[Keys.AUTO_PAUSE_DELAY_SEC] = delaySec.coerceIn(10, 300)
+        }
+    }
+
+    suspend fun setAutoSplitGapMinutes(minutes: Int) {
+        context.vektorDataStore.edit { it[Keys.AUTO_SPLIT_GAP_MIN] = minutes.coerceIn(0, 240) }
+    }
+
+    suspend fun setLowBatteryGuard(enabled: Boolean, saverPct: Int? = null, stopPct: Int? = null) {
+        context.vektorDataStore.edit {
+            it[Keys.LOW_BATT_GUARD] = enabled
+            if (saverPct != null) it[Keys.LOW_BATT_SAVER_PCT] = saverPct.coerceIn(10, 40)
+            if (stopPct != null) it[Keys.LOW_BATT_STOP_PCT] = stopPct.coerceIn(5, 25)
+        }
+    }
+
+    suspend fun setMapStyleMode(style: MapStyleMode) {
+        context.vektorDataStore.edit { it[Keys.MAP_STYLE] = style.name }
+    }
+
+    suspend fun setOnlineTilesAllowed(allowed: Boolean) {
+        context.vektorDataStore.edit {
+            it[Keys.ONLINE_TILES_ALLOWED] = allowed
+            if (!allowed) {
+                it[Keys.MAP_STYLE] = MapStyleMode.OFFLINE_TACTICAL.name
+            }
+        }
+    }
+
+    suspend fun setTrackColorMode(mode: TrackColorMode) {
+        context.vektorDataStore.edit { it[Keys.TRACK_COLOR_MODE] = mode.name }
+    }
+
+    suspend fun setPrivacyRedactionOnExport(enabled: Boolean) {
+        context.vektorDataStore.edit { it[Keys.PRIVACY_REDACTION] = enabled }
+    }
+
+    suspend fun setFloatingHud(enabled: Boolean, clickThrough: Boolean? = null) {
+        context.vektorDataStore.edit {
+            it[Keys.FLOATING_HUD] = enabled
+            if (clickThrough != null) it[Keys.FLOATING_HUD_CLICK_THROUGH] = clickThrough
+        }
+    }
+
+    suspend fun setKeepScreenOnLive(enabled: Boolean) {
+        context.vektorDataStore.edit { it[Keys.KEEP_SCREEN_ON] = enabled }
+    }
+
+    suspend fun setGeofenceAlertsEnabled(enabled: Boolean) {
+        context.vektorDataStore.edit { it[Keys.GEOFENCE_ALERTS] = enabled }
+    }
+
+    suspend fun setAutoResumeAfterBoot(enabled: Boolean) {
+        context.vektorDataStore.edit { it[Keys.AUTO_RESUME_BOOT] = enabled }
+    }
+
+    suspend fun setOnboardingCompleted(completed: Boolean) {
+        context.vektorDataStore.edit { it[Keys.ONBOARDING_DONE] = completed }
+    }
+
+    suspend fun setTrackingInterrupted(interrupted: Boolean, activeTrackId: Long? = null) {
+        context.vektorDataStore.edit {
+            it[Keys.TRACKING_INTERRUPTED] = interrupted
+            if (activeTrackId != null) it[Keys.LAST_ACTIVE_TRACK_ID] = activeTrackId
+        }
+    }
+
+    suspend fun setRetentionDays(days: Int) {
+        context.vektorDataStore.edit { it[Keys.RETENTION_DAYS] = days.coerceAtLeast(0) }
+    }
+
+    private inline fun <reified T : Enum<T>> safeEnum(name: String?, fallback: T): T {
+        if (name.isNullOrBlank()) return fallback
+        return runCatching { enumValueOf<T>(name) }.getOrDefault(fallback)
+    }
+}

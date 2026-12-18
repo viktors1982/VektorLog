@@ -1,0 +1,567 @@
+package com.vektorlog.gps.ui.timeline
+
+import android.content.Intent
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.Build
+import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.Pause
+import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Share
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Slider
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.TopAppBar
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.core.content.FileProvider
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.vektorlog.gps.R
+import com.vektorlog.gps.VektorLogContainer
+import com.vektorlog.gps.data.model.TrackColorMode
+import com.vektorlog.gps.data.model.TransportMode
+import com.vektorlog.gps.data.prefs.VektorLogSettings
+import com.vektorlog.gps.domain.GeoMath
+import com.vektorlog.gps.domain.GeoPoint
+import com.vektorlog.gps.domain.TrackAnalyticsEngine
+import com.vektorlog.gps.ui.components.GradeDistributionBar
+import com.vektorlog.gps.ui.components.MapViewportState
+import com.vektorlog.gps.ui.components.TelemetryLineChart
+import com.vektorlog.gps.ui.components.VektorMapCanvas
+import com.vektorlog.gps.ui.theme.VektorColors
+import com.vektorlog.gps.util.FormatUtils
+import com.vektorlog.gps.util.RouteCardRenderer
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.io.File
+import java.util.Locale
+import kotlin.math.ln
+import kotlin.math.max
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun TrackDetailScreen(
+    container: VektorLogContainer,
+    trackId: Long,
+    onBack: () -> Unit
+) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val snackbarHostState = remember { SnackbarHostState() }
+    val repo = container.trackingRepository
+
+    val settings by container.settingsRepository.settingsFlow.collectAsStateWithLifecycle(VektorLogSettings())
+    val track by remember(trackId) { repo.observeTrack(trackId) }.collectAsStateWithLifecycle(initialValue = null)
+    val points by remember(trackId) { repo.observePointsForTrack(trackId) }.collectAsStateWithLifecycle(initialValue = emptyList())
+    val waypoints by remember(trackId) { repo.observeWaypointsForTrack(trackId) }.collectAsStateWithLifecycle(initialValue = emptyList())
+
+    val analytics = remember(track, points, settings.unitSystem) {
+        TrackAnalyticsEngine.analyzeTrack(track, points, settings.unitSystem)
+    }
+
+    var viewport by remember { mutableStateOf(MapViewportState()) }
+    var colorMode by remember { mutableStateOf(TrackColorMode.SPEED) }
+    var playbackPlaying by remember { mutableStateOf(false) }
+    var playbackIdx by remember { mutableIntStateOf(0) }
+    var playbackSpeed by remember { mutableIntStateOf(5) }
+
+    var showEditDialog by remember { mutableStateOf(false) }
+    var editName by remember { mutableStateOf("") }
+    var editNotes by remember { mutableStateOf("") }
+    var editTags by remember { mutableStateOf("") }
+    var editMode by remember { mutableStateOf(TransportMode.UNKNOWN) }
+
+    LaunchedEffect(points.size) {
+        if (points.isNotEmpty()) {
+            val bounds = GeoMath.computeBounds(points.map { GeoPoint(it.latitude, it.longitude) })
+            if (bounds != null) {
+                val latSpan = max(0.001, bounds.maxLat - bounds.minLat)
+                val lonSpan = max(0.001, bounds.maxLon - bounds.minLon)
+                val z = (ln(360.0 / max(latSpan, lonSpan)) / ln(2.0) - 0.8).coerceIn(3.0, 17.5)
+                viewport = MapViewportState(bounds.centerLat, bounds.centerLon, z)
+            }
+            if (playbackIdx >= points.size) playbackIdx = 0
+        }
+    }
+
+    LaunchedEffect(playbackPlaying, playbackSpeed, points.size) {
+        if (playbackPlaying && points.size >= 2) {
+            while (playbackPlaying) {
+                delay((300L / playbackSpeed).coerceAtLeast(16L))
+                val next = playbackIdx + 1
+                if (next >= points.size) {
+                    playbackPlaying = false
+                } else {
+                    playbackIdx = next
+                }
+            }
+        }
+    }
+
+    fun shareExportFile(format: String) {
+        scope.launch {
+            val payload = withContext(Dispatchers.IO) {
+                repo.exportTrack(trackId, format, settings.privacyRedactionOnExport)
+            } ?: return@launch
+            val dir = File(context.cacheDir, "exports").apply { mkdirs() }
+            val outFile = File(dir, payload.fileName)
+            withContext(Dispatchers.IO) { outFile.writeText(payload.content) }
+            val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", outFile)
+            val intent = Intent(Intent.ACTION_SEND).apply {
+                type = payload.mimeType
+                putExtra(Intent.EXTRA_STREAM, uri)
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+            context.startActivity(Intent.createChooser(intent, "Export ${payload.fileName}"))
+            if (payload.redactedPoints > 0) {
+                snackbarHostState.showSnackbar("Redacted ${payload.redactedPoints} pts inside Privacy Zones")
+            }
+        }
+    }
+
+    fun shareOledCard() {
+        val t = track ?: return
+        scope.launch {
+            val zones = withContext(Dispatchers.IO) { repo.getPrivacyZones() }
+            val file = withContext(Dispatchers.IO) {
+                RouteCardRenderer.renderToFile(
+                    context = context,
+                    track = t,
+                    points = points,
+                    privacyZones = zones,
+                    redactPrivacy = settings.privacyRedactionOnExport,
+                    unitSystem = settings.unitSystem
+                )
+            }
+            val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
+            val intent = Intent(Intent.ACTION_SEND).apply {
+                type = "image/png"
+                putExtra(Intent.EXTRA_STREAM, uri)
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+            context.startActivity(Intent.createChooser(intent, "Share Route Card"))
+        }
+    }
+
+    Scaffold(
+        snackbarHost = { SnackbarHost(snackbarHostState) },
+        topBar = {
+            TopAppBar(
+                title = { Text(track?.name ?: "Track Detail", maxLines = 1) },
+                navigationIcon = {
+                    IconButton(onClick = onBack) {
+                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
+                    }
+                },
+                actions = {
+                    IconButton(onClick = {
+                        track?.let {
+                            editName = it.name
+                            editNotes = it.notes
+                            editTags = it.tags
+                            editMode = it.transportMode
+                            showEditDialog = true
+                        }
+                    }) {
+                        Icon(Icons.Default.Edit, contentDescription = "Edit")
+                    }
+                    IconButton(onClick = {
+                        scope.launch {
+                            repo.deleteTrack(trackId)
+                            onBack()
+                        }
+                    }) {
+                        Icon(Icons.Default.Delete, contentDescription = "Delete", tint = VektorColors.Coral)
+                    }
+                }
+            )
+        }
+    ) { pad ->
+        LazyColumn(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(pad),
+            contentPadding = PaddingValues(16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            // Interactive Map + Playback Bar
+            item {
+                Card(
+                    shape = RoundedCornerShape(18.dp),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline)
+                ) {
+                    Column {
+                        VektorMapCanvas(
+                            viewport = viewport,
+                            onViewportChange = { viewport = it },
+                            trackSegments = if (points.size >= 2) listOf(points) else emptyList(),
+                            mapStyle = settings.mapStyleMode,
+                            onlineTilesAllowed = settings.onlineTilesAllowed,
+                            tileCacheManager = container.mapTileCacheManager,
+                            colorMode = colorMode,
+                            waypoints = waypoints,
+                            playbackPoint = points.getOrNull(playbackIdx),
+                            playbackTrackUpToIndex = if (points.size >= 2) points.subList(0, (playbackIdx + 1).coerceIn(1, points.size)) else null,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(250.dp)
+                        )
+                        if (points.size >= 2) {
+                            Column(Modifier.padding(12.dp)) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        IconButton(onClick = {
+                                            if (playbackIdx >= points.lastIndex) playbackIdx = 0
+                                            playbackPlaying = !playbackPlaying
+                                        }) {
+                                            Icon(
+                                                if (playbackPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
+                                                contentDescription = null,
+                                                tint = VektorColors.Amber
+                                            )
+                                        }
+                                        val cur = points[playbackIdx.coerceIn(0, points.lastIndex)]
+                                        Text(
+                                            text = "${FormatUtils.formatTime(cur.timestampMs)} • " +
+                                                "${FormatUtils.formatSpeed(cur.speedMps, settings.unitSystem)} • " +
+                                                FormatUtils.formatAltitude(cur.altitudeM, settings.unitSystem),
+                                            fontSize = 12.sp,
+                                            fontWeight = FontWeight.SemiBold
+                                        )
+                                    }
+                                    TextButton(onClick = {
+                                        playbackSpeed = when (playbackSpeed) {
+                                            1 -> 2; 2 -> 5; 5 -> 15; 15 -> 60; else -> 1
+                                        }
+                                    }) {
+                                        Text("${playbackSpeed}×", color = VektorColors.Cyan)
+                                    }
+                                }
+                                Slider(
+                                    value = playbackIdx.toFloat(),
+                                    onValueChange = { playbackIdx = it.toInt().coerceIn(0, points.lastIndex) },
+                                    valueRange = 0f..points.lastIndex.toFloat()
+                                )
+                                Row(
+                                    modifier = Modifier.horizontalScroll(rememberScrollState()),
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    TrackColorMode.entries.forEach { m ->
+                                        FilterChip(
+                                            selected = colorMode == m,
+                                            onClick = { colorMode = m },
+                                            label = { Text(m.name, fontSize = 10.sp) }
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Summary Stats Card
+            item {
+                Card(
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+                    shape = RoundedCornerShape(16.dp)
+                ) {
+                    Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text(stringResource(R.string.track_detail_analytics), fontWeight = FontWeight.Bold)
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                            StatCol("Distance", FormatUtils.formatDistance(analytics.distanceMeters, settings.unitSystem))
+                            StatCol("Total", FormatUtils.formatDuration(analytics.totalDurationMs))
+                            StatCol("Moving", FormatUtils.formatDuration(analytics.movingDurationMs))
+                        }
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                            StatCol("Avg Speed", FormatUtils.formatSpeed(analytics.avgSpeedMovingMps, settings.unitSystem))
+                            StatCol("Max Speed", FormatUtils.formatSpeed(analytics.maxSpeedMps, settings.unitSystem))
+                            StatCol("Pace", FormatUtils.formatPace(analytics.avgSpeedMovingMps, settings.unitSystem))
+                        }
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                            StatCol("Climb", "+${FormatUtils.formatAltitude(analytics.elevationGainM, settings.unitSystem)}")
+                            StatCol("Descent", "-${FormatUtils.formatAltitude(analytics.elevationLossM, settings.unitSystem)}")
+                            StatCol(
+                                "Battery",
+                                analytics.batteryDrainedPct?.let { "-$it%" } ?: "—"
+                            )
+                        }
+                        Spacer(Modifier.height(4.dp))
+                        Text("Slope Grade Distribution", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        GradeDistributionBar(analytics.gradeDistribution)
+                    }
+                }
+            }
+
+            // Speed & Elevation Profile Charts
+            if (points.size >= 2) {
+                item {
+                    Card(
+                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+                        shape = RoundedCornerShape(16.dp)
+                    ) {
+                        Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                            TelemetryLineChart(
+                                values = points.map { it.speedMps },
+                                lineColor = VektorColors.Cyan,
+                                minLabel = "Speed Profile",
+                                maxLabel = "Peak ${FormatUtils.formatSpeed(analytics.maxSpeedMps, settings.unitSystem)}"
+                            )
+                            TelemetryLineChart(
+                                values = points.map { it.altitudeM.toFloat() },
+                                lineColor = VektorColors.Emerald,
+                                minLabel = "Elevation (${FormatUtils.formatAltitude(analytics.minAltitudeM, settings.unitSystem)})",
+                                maxLabel = "Peak ${FormatUtils.formatAltitude(analytics.maxAltitudeM, settings.unitSystem)}"
+                            )
+                        }
+                    }
+                }
+            }
+
+            // Distance Splits Table
+            if (analytics.splits.isNotEmpty()) {
+                item {
+                    Card(
+                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+                        shape = RoundedCornerShape(16.dp)
+                    ) {
+                        Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Text(stringResource(R.string.track_detail_splits), fontWeight = FontWeight.Bold)
+                            analytics.splits.take(25).forEach { sp ->
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    Text("#${sp.splitIndex}", fontWeight = FontWeight.Bold, color = VektorColors.Cyan)
+                                    Text(FormatUtils.formatDistance(sp.distanceMeters, settings.unitSystem), fontSize = 12.sp)
+                                    Text(FormatUtils.formatPace(sp.avgSpeedMps, settings.unitSystem), fontSize = 12.sp)
+                                    Text(FormatUtils.formatSpeed(sp.avgSpeedMps, settings.unitSystem), fontSize = 12.sp)
+                                    Text(
+                                        text = String.format(Locale.US, "%+.0fm", sp.elevationDeltaM),
+                                        fontSize = 12.sp,
+                                        color = if (sp.elevationDeltaM >= 0) VektorColors.Emerald else VektorColors.Sky
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Export & Share OLED Route Story Card
+            item {
+                Card(
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+                    shape = RoundedCornerShape(16.dp)
+                ) {
+                    Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text("${stringResource(R.string.action_export)} & Share", fontWeight = FontWeight.Bold)
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            listOf("GPX", "KML", "GeoJSON", "CSV").forEach { fmt ->
+                                OutlinedButton(
+                                    onClick = { shareExportFile(fmt) },
+                                    modifier = Modifier.weight(1f),
+                                    contentPadding = PaddingValues(horizontal = 4.dp, vertical = 6.dp)
+                                ) {
+                                    Text(fmt, fontSize = 11.sp)
+                                }
+                            }
+                        }
+                        Button(
+                            onClick = { shareOledCard() },
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Icon(Icons.Default.Share, contentDescription = null)
+                            Spacer(Modifier.width(6.dp))
+                            Text(stringResource(R.string.action_share_card))
+                        }
+                    }
+                }
+            }
+
+            // Track Post-Processing Toolkit
+            item {
+                Card(
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+                    shape = RoundedCornerShape(16.dp)
+                ) {
+                    Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Icon(Icons.Default.Build, contentDescription = null, tint = VektorColors.Amber)
+                            Spacer(Modifier.width(8.dp))
+                            Text(stringResource(R.string.track_detail_toolkit), fontWeight = FontWeight.Bold)
+                        }
+                        OutlinedButton(
+                            onClick = {
+                                scope.launch {
+                                    val removed = repo.simplifyTrack(trackId, 5.0)
+                                    snackbarHostState.showSnackbar("Simplified track: removed $removed redundant points")
+                                }
+                            },
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text(stringResource(R.string.track_toolkit_simplify))
+                        }
+                        OutlinedButton(
+                            onClick = {
+                                scope.launch {
+                                    val removed = repo.cleanTrackOutliers(trackId)
+                                    snackbarHostState.showSnackbar("Outlier cleanup: removed $removed glitch spikes")
+                                }
+                            },
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text(stringResource(R.string.track_toolkit_outliers))
+                        }
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            OutlinedButton(
+                                onClick = {
+                                    scope.launch {
+                                        val removed = repo.trimTrack(trackId, 0.05f, 0.95f)
+                                        snackbarHostState.showSnackbar("Trimmed $removed start/end points")
+                                    }
+                                },
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Text(stringResource(R.string.track_toolkit_trim), fontSize = 11.sp)
+                            }
+                            OutlinedButton(
+                                onClick = {
+                                    scope.launch {
+                                        val secondId = repo.splitTrackAtFraction(trackId, 0.5f)
+                                        if (secondId != null) {
+                                            snackbarHostState.showSnackbar("Split into 2 tracks (Part 2 created)")
+                                        }
+                                    }
+                                },
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Text(stringResource(R.string.track_toolkit_split), fontSize = 11.sp)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if (showEditDialog) {
+        AlertDialog(
+            onDismissRequest = { showEditDialog = false },
+            title = { Text("Edit Track") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(
+                        value = editName,
+                        onValueChange = { editName = it },
+                        label = { Text("Track Name") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    OutlinedTextField(
+                        value = editNotes,
+                        onValueChange = { editNotes = it },
+                        label = { Text("Notes") },
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    OutlinedTextField(
+                        value = editTags,
+                        onValueChange = { editTags = it },
+                        label = { Text("Tags (comma separated)") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    Row(
+                        modifier = Modifier.horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        TransportMode.entries.forEach { m ->
+                            FilterChip(
+                                selected = editMode == m,
+                                onClick = { editMode = m },
+                                label = { Text(m.name, fontSize = 10.sp) }
+                            )
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    scope.launch {
+                        repo.updateTrackMetadata(trackId, editName, editNotes, editTags, editMode)
+                    }
+                    showEditDialog = false
+                }) {
+                    Text(stringResource(R.string.action_save))
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showEditDialog = false }) {
+                    Text(stringResource(R.string.action_cancel))
+                }
+            }
+        )
+    }
+}
+
+@Composable
+private fun StatCol(label: String, value: String) {
+    Column {
+        Text(label, fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Text(value, fontWeight = FontWeight.Bold, fontSize = 15.sp)
+    }
+}

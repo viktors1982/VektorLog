@@ -1,0 +1,424 @@
+package com.vektorlog.gps.ui.insights
+
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.EmojiEvents
+import androidx.compose.material.icons.filled.Explore
+import androidx.compose.material.icons.filled.Place
+import androidx.compose.material.icons.filled.Shield
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.Checkbox
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Slider
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.vektorlog.gps.R
+import com.vektorlog.gps.VektorLogContainer
+import com.vektorlog.gps.data.model.PlaceCategory
+import com.vektorlog.gps.data.prefs.VektorLogSettings
+import com.vektorlog.gps.domain.FogOfWarEngine
+import com.vektorlog.gps.domain.TrackAnalyticsEngine
+import com.vektorlog.gps.ui.components.DailyDistanceBarChart
+import com.vektorlog.gps.ui.theme.VektorColors
+import com.vektorlog.gps.util.FormatUtils
+import java.util.Locale
+import kotlinx.coroutines.launch
+
+@Composable
+fun InsightsScreen(
+    container: VektorLogContainer,
+    modifier: Modifier = Modifier
+) {
+    val scope = rememberCoroutineScope()
+    val repo = container.trackingRepository
+    val settings by container.settingsRepository.settingsFlow.collectAsStateWithLifecycle(VektorLogSettings())
+    val tracks by repo.allTracksFlow.collectAsStateWithLifecycle(initialValue = emptyList())
+    val pointCoords by repo.allPointCoordsFlow.collectAsStateWithLifecycle(initialValue = emptyList())
+    val waypoints by repo.allWaypointsFlow.collectAsStateWithLifecycle(initialValue = emptyList())
+    val places by repo.allPlacesFlow.collectAsStateWithLifecycle(initialValue = emptyList())
+    val geoEvents by repo.recentGeofenceEventsFlow.collectAsStateWithLifecycle(initialValue = emptyList())
+    val telemetry by repo.liveTelemetry.collectAsStateWithLifecycle()
+
+    val lifetime = remember(tracks) { TrackAnalyticsEngine.summarizeLifetime(tracks) }
+    val fog = remember(pointCoords) { FogOfWarEngine.compute(pointCoords) }
+
+    var showAddPlaceDialog by remember { mutableStateOf(false) }
+    var newPlaceName by remember { mutableStateOf("") }
+    var newPlaceLat by remember { mutableStateOf("") }
+    var newPlaceLon by remember { mutableStateOf("") }
+    var newPlaceRadius by remember { mutableFloatStateOf(150f) }
+    var newPlacePrivacy by remember { mutableStateOf(true) }
+    var newPlaceNotifyEnter by remember { mutableStateOf(true) }
+    var newPlaceNotifyExit by remember { mutableStateOf(false) }
+
+    LazyColumn(
+        modifier = modifier.fillMaxSize(),
+        contentPadding = PaddingValues(16.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        item {
+            Text(
+                text = stringResource(R.string.insights_title),
+                style = MaterialTheme.typography.headlineSmall,
+                fontWeight = FontWeight.Bold,
+                color = VektorColors.Cyan
+            )
+        }
+
+        // Lifetime Totals Hero Card
+        item {
+            Card(
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+                shape = RoundedCornerShape(18.dp)
+            ) {
+                Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                        InsightStat("Total Distance", FormatUtils.formatDistance(lifetime.totalDistanceMeters, settings.unitSystem))
+                        InsightStat("Moving Time", FormatUtils.formatDurationCompact(lifetime.totalMovingMs))
+                    }
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                        InsightStat("Tracks / Pins", "${lifetime.totalTracks} / ${waypoints.size}")
+                        InsightStat("Total Climb", "+${FormatUtils.formatAltitude(lifetime.totalElevationGainM, settings.unitSystem)}")
+                    }
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                        InsightStat("Current Streak", "${lifetime.currentStreakDays}d")
+                        InsightStat("Best Streak", "${lifetime.longestStreakDays}d")
+                    }
+                }
+            }
+        }
+
+        // Fog of War Explorer Rank Card
+        item {
+            Card(
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
+                border = BorderStroke(1.dp, VektorColors.Emerald.copy(alpha = 0.6f)),
+                shape = RoundedCornerShape(18.dp)
+            ) {
+                Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Icon(Icons.Default.Explore, contentDescription = null, tint = VektorColors.Emerald)
+                            Spacer(Modifier.width(8.dp))
+                            Text(stringResource(R.string.insights_fog_rank), fontWeight = FontWeight.Bold)
+                        }
+                        Text(
+                            text = "Lv.${fog.explorerLevel} ${fog.rankTitleKey}",
+                            color = VektorColors.Emerald,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                    LinearProgressIndicator(
+                        progress = { fog.levelProgress },
+                        modifier = Modifier.fillMaxWidth(),
+                        color = VektorColors.Emerald
+                    )
+                    Text(
+                        text = "${fog.uniqueCellCount} world cells cleared • ${FormatUtils.formatAreaKm2(fog.exploredAreaKm2)} explored",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+        }
+
+        // 7-Day Activity Bar Chart
+        item {
+            Card(
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+                shape = RoundedCornerShape(18.dp)
+            ) {
+                Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(stringResource(R.string.insights_last_7_days), fontWeight = FontWeight.Bold)
+                    DailyDistanceBarChart(bars = lifetime.last7Days)
+                }
+            }
+        }
+
+        // Transport Mode Breakdown
+        if (lifetime.modeBreakdown.isNotEmpty()) {
+            item {
+                Card(
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+                    shape = RoundedCornerShape(18.dp)
+                ) {
+                    Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text(stringResource(R.string.insights_mode_breakdown), fontWeight = FontWeight.Bold)
+                        lifetime.modeBreakdown.forEach { mb ->
+                            val c = VektorColors.forTransportMode(mb.mode)
+                            Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                                    Text("${mb.mode.name} (${mb.trackCount})", fontSize = 13.sp, color = c, fontWeight = FontWeight.SemiBold)
+                                    Text(
+                                        "${FormatUtils.formatDistance(mb.distanceMeters, settings.unitSystem)} (${(mb.shareFraction * 100).toInt()}%)",
+                                        fontSize = 12.sp
+                                    )
+                                }
+                                LinearProgressIndicator(
+                                    progress = { mb.shareFraction },
+                                    modifier = Modifier.fillMaxWidth(),
+                                    color = c
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Personal Records Showcase
+        item {
+            Card(
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+                shape = RoundedCornerShape(18.dp)
+            ) {
+                Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(Icons.Default.EmojiEvents, contentDescription = null, tint = VektorColors.Amber)
+                        Spacer(Modifier.width(8.dp))
+                        Text(stringResource(R.string.insights_records), fontWeight = FontWeight.Bold)
+                    }
+                    RecordRow("Longest Trip", FormatUtils.formatDistance(lifetime.longestTrackMeters, settings.unitSystem))
+                    RecordRow("Top Speed", FormatUtils.formatSpeed(lifetime.maxSpeedMps, settings.unitSystem))
+                    RecordRow(
+                        "Highest Peak",
+                        lifetime.highestAltitudeM?.let { FormatUtils.formatAltitude(it, settings.unitSystem) } ?: "—"
+                    )
+                    RecordRow("Biggest Single Climb", "+${FormatUtils.formatAltitude(lifetime.biggestClimbMeters, settings.unitSystem)}")
+                }
+            }
+        }
+
+        // Saved Places & Privacy Zones Manager
+        item {
+            Card(
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+                shape = RoundedCornerShape(18.dp)
+            ) {
+                Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(stringResource(R.string.insights_places_title), fontWeight = FontWeight.Bold)
+                        OutlinedButton(onClick = {
+                            newPlaceName = ""
+                            newPlaceLat = if (telemetry.hasFix) String.format(Locale.US, "%.6f", telemetry.latitude) else "56.949600"
+                            newPlaceLon = if (telemetry.hasFix) String.format(Locale.US, "%.6f", telemetry.longitude) else "24.105200"
+                            newPlaceRadius = 150f
+                            newPlacePrivacy = true
+                            showAddPlaceDialog = true
+                        }) {
+                            Icon(Icons.Default.Add, contentDescription = null)
+                            Spacer(Modifier.width(4.dp))
+                            Text(stringResource(R.string.insights_add_place), fontSize = 12.sp)
+                        }
+                    }
+
+                    if (places.isEmpty()) {
+                        Text(
+                            text = "Add Home, Work, or Privacy Zones to automatically name Timeline stays and redact private coordinates on export.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    } else {
+                        places.forEach { pl ->
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(vertical = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
+                                    Icon(
+                                        imageVector = if (pl.isPrivacyZone) Icons.Default.Shield else Icons.Default.Place,
+                                        contentDescription = null,
+                                        tint = if (pl.isPrivacyZone) VektorColors.Coral else VektorColors.Violet
+                                    )
+                                    Spacer(Modifier.width(10.dp))
+                                    Column {
+                                        Text(pl.name, fontWeight = FontWeight.SemiBold)
+                                        Text(
+                                            text = "${pl.radiusMeters.toInt()}m • ${if (pl.isPrivacyZone) "Privacy Zone" else pl.category.name} • ${pl.visitCount} visits",
+                                            fontSize = 11.sp,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                }
+                                IconButton(onClick = { scope.launch { repo.deleteSavedPlace(pl.id) } }) {
+                                    Icon(Icons.Default.Delete, contentDescription = "Delete", tint = VektorColors.Coral)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Geofence Event Log
+        if (geoEvents.isNotEmpty()) {
+            item {
+                Card(
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+                    shape = RoundedCornerShape(18.dp)
+                ) {
+                    Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text(stringResource(R.string.insights_geofence_log), fontWeight = FontWeight.Bold)
+                        geoEvents.take(12).forEach { ev ->
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Text("${ev.placeName} • ${ev.eventType.name}", fontSize = 12.sp)
+                                Text(
+                                    FormatUtils.formatDateTime(ev.timestampMs),
+                                    fontSize = 11.sp,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if (showAddPlaceDialog) {
+        AlertDialog(
+            onDismissRequest = { showAddPlaceDialog = false },
+            title = { Text(stringResource(R.string.insights_add_place)) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(
+                        value = newPlaceName,
+                        onValueChange = { newPlaceName = it },
+                        label = { Text("Place Name (e.g. Home)") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedTextField(
+                            value = newPlaceLat,
+                            onValueChange = { newPlaceLat = it },
+                            label = { Text("Latitude") },
+                            singleLine = true,
+                            modifier = Modifier.weight(1f)
+                        )
+                        OutlinedTextField(
+                            value = newPlaceLon,
+                            onValueChange = { newPlaceLon = it },
+                            label = { Text("Longitude") },
+                            singleLine = true,
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                    Text("Radius: ${newPlaceRadius.toInt()} m", fontSize = 12.sp)
+                    Slider(value = newPlaceRadius, onValueChange = { newPlaceRadius = it }, valueRange = 50f..2000f)
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Checkbox(checked = newPlacePrivacy, onCheckedChange = { newPlacePrivacy = it })
+                        Text(stringResource(R.string.place_privacy_zone), fontSize = 12.sp)
+                    }
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Checkbox(checked = newPlaceNotifyEnter, onCheckedChange = { newPlaceNotifyEnter = it })
+                        Text(stringResource(R.string.place_notify_enter), fontSize = 12.sp)
+                    }
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Checkbox(checked = newPlaceNotifyExit, onCheckedChange = { newPlaceNotifyExit = it })
+                        Text(stringResource(R.string.place_notify_exit), fontSize = 12.sp)
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    val lat = newPlaceLat.trim().replace(',', '.').toDoubleOrNull()
+                    val lon = newPlaceLon.trim().replace(',', '.').toDoubleOrNull()
+                    if (lat != null && lon != null) {
+                        scope.launch {
+                            repo.addSavedPlace(
+                                name = newPlaceName.ifBlank { "Home" },
+                                category = if (newPlacePrivacy) PlaceCategory.HOME else PlaceCategory.FAVORITE,
+                                latitude = lat,
+                                longitude = lon,
+                                radiusMeters = newPlaceRadius,
+                                isPrivacyZone = newPlacePrivacy,
+                                notifyOnEnter = newPlaceNotifyEnter,
+                                notifyOnExit = newPlaceNotifyExit
+                            )
+                        }
+                    }
+                    showAddPlaceDialog = false
+                }) {
+                    Text(stringResource(R.string.action_save))
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showAddPlaceDialog = false }) {
+                    Text(stringResource(R.string.action_cancel))
+                }
+            }
+        )
+    }
+}
+
+@Composable
+private fun InsightStat(label: String, value: String) {
+    Column {
+        Text(label, fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Text(value, fontWeight = FontWeight.Bold, fontSize = 18.sp, color = VektorColors.Cyan)
+    }
+}
+
+@Composable
+private fun RecordRow(label: String, value: String) {
+    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+        Text(label, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Text(value, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Bold)
+    }
+}
