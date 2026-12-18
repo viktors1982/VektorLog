@@ -109,7 +109,9 @@ class LocationTrackerService : LifecycleService(), LocationListenerCompat, Senso
     private var deadManDeadlineMs: Long = 0L
     @Volatile
     private var deadManOverdueNotified: Boolean = false
+    @Volatile
     private var lastSpoofAlertNotifMs: Long = 0L
+    @Volatile
     private var lastCrashNotifPhase: CrashDetectorPhase = CrashDetectorPhase.MONITORING
     private var accelerometerRegistered: Boolean = false
 
@@ -216,21 +218,29 @@ class LocationTrackerService : LifecycleService(), LocationListenerCompat, Senso
 
             val dop = GnssGeometryEngine.computeDop(list)
 
-            repository.updateGnssSnapshot(
-                GnssSnapshot(
-                    satellites = list,
-                    totalVisible = count,
-                    usedInFix = used,
-                    avgCn0DbHz = avgCn0,
-                    l5DualBandCount = l5Count,
-                    ttffMs = repository.gnssSnapshot.value.ttffMs,
-                    hdop = if (dop.isValid) dop.hdop else null,
-                    vdop = if (dop.isValid) dop.vdop else null,
-                    pdop = if (dop.isValid) dop.pdop else null,
-                    qualityGrade = grade,
-                    updatedAtMs = System.currentTimeMillis()
-                )
+            val snapshot = GnssSnapshot(
+                satellites = list,
+                totalVisible = count,
+                usedInFix = used,
+                avgCn0DbHz = avgCn0,
+                l5DualBandCount = l5Count,
+                ttffMs = repository.gnssSnapshot.value.ttffMs,
+                hdop = if (dop.isValid) dop.hdop else null,
+                vdop = if (dop.isValid) dop.vdop else null,
+                pdop = if (dop.isValid) dop.pdop else null,
+                qualityGrade = grade,
+                updatedAtMs = System.currentTimeMillis()
             )
+            repository.updateGnssSnapshot(snapshot)
+
+            // Evaluate RF anti-jamming & C/N0 anti-spoofing directly at 1 Hz so total GPS wipeouts
+            // (when onLocationChanged stops firing!) still trigger immediate RF jamming alerts.
+            if (activeTrack != null && currentSettings.spoofingSentinelEnabled) {
+                val nowMs = snapshot.updatedAtMs
+                val secStatus = gnssSecuritySentinel.evaluateSatelliteOnly(snapshot, nowMs)
+                repository.updateGnssSecurityStatus(secStatus)
+                maybeNotifyGnssSecurityThreat(secStatus, nowMs)
+            }
         }
     }
 
@@ -856,6 +866,21 @@ class LocationTrackerService : LifecycleService(), LocationListenerCompat, Senso
         }
     }
 
+    @Synchronized
+    private fun maybeNotifyGnssSecurityThreat(secStatus: LiveGnssSecurityStatus, nowMs: Long) {
+        if ((secStatus.threatLevel == SecurityThreatLevel.SUSPICIOUS ||
+                secStatus.threatLevel == SecurityThreatLevel.COMPROMISED) &&
+            nowMs - lastSpoofAlertNotifMs >= 60_000L
+        ) {
+            lastSpoofAlertNotifMs = nowMs
+            postAlertNotification(
+                title = localizedString(R.string.notif_gnss_security_title),
+                body = localizedString(R.string.notif_gnss_security_body, secStatus.trustScore)
+            )
+        }
+    }
+
+    @Synchronized
     private fun maybeNotifyCrashPhase(state: com.vektorlog.gps.domain.CrashAlertState) {
         if (state.phase == lastCrashNotifPhase) return
         lastCrashNotifPhase = state.phase
@@ -969,11 +994,13 @@ class LocationTrackerService : LifecycleService(), LocationListenerCompat, Senso
 
     private suspend fun handleIncomingFixLocked(fix: RawGpsFix, isMockFix: Boolean = false) {
         if (activeTrack == null) return
-        // Prefer pure GPS fixes when GPS is actively locking; suppress interleaved secondary provider jitter
-        val isPrimaryGps = fix.provider.equals(LocationManager.GPS_PROVIDER, ignoreCase = true)
-        if (isPrimaryGps) {
+        // Prefer pure GPS fixes when GPS is actively locking; suppress interleaved secondary provider jitter,
+        // but NEVER drop mock-injected GPS fixes before evaluating GNSS Security Sentinel.
+        val isPrimaryGps = fix.provider.equals(LocationManager.GPS_PROVIDER, ignoreCase = true) ||
+            fix.provider.equals("mock:${LocationManager.GPS_PROVIDER}", ignoreCase = true)
+        if (isPrimaryGps && !isMockFix) {
             lastGpsFixTimeMs = fix.timestampMs
-        } else if (lastGpsFixTimeMs > 0L && fix.timestampMs - lastGpsFixTimeMs < 8_000L) {
+        } else if (!isMockFix && lastGpsFixTimeMs > 0L && fix.timestampMs - lastGpsFixTimeMs < 8_000L) {
             return
         }
 
@@ -987,31 +1014,25 @@ class LocationTrackerService : LifecycleService(), LocationListenerCompat, Senso
 
         // Evaluate Real-Time GNSS Anti-Spoofing, Anti-Jamming & Mock-Location Sentinel
         if (settings.spoofingSentinelEnabled) {
+            val nowMs = System.currentTimeMillis()
             val secStatus = gnssSecuritySentinel.evaluateLive(
                 gnss = gnss,
                 latitude = fix.latitude,
                 longitude = fix.longitude,
                 fixTimestampMs = fix.timestampMs,
-                systemWallTimeMs = System.currentTimeMillis(),
+                systemWallTimeMs = nowMs,
                 isMockProvider = isMockFix,
                 speedMps = fix.speedMps,
                 accuracyM = fix.accuracyM
             )
             repository.updateGnssSecurityStatus(secStatus)
-            val nowMs = System.currentTimeMillis()
-            if ((secStatus.threatLevel == SecurityThreatLevel.SUSPICIOUS ||
-                    secStatus.threatLevel == SecurityThreatLevel.COMPROMISED) &&
-                nowMs - lastSpoofAlertNotifMs >= 60_000L
-            ) {
-                lastSpoofAlertNotifMs = nowMs
-                postAlertNotification(
-                    title = localizedString(R.string.notif_gnss_security_title),
-                    body = localizedString(R.string.notif_gnss_security_body, secStatus.trustScore)
-                )
-            }
+            maybeNotifyGnssSecurityThreat(secStatus, nowMs)
         }
 
         if (isManualPaused) {
+            val magDecl = MagneticDeclinationEngine.estimateDeclinationDeg(fix.latitude, fix.longitude)
+            val magBrg = MagneticDeclinationEngine.trueToMagneticBearing(fix.bearingDeg, magDecl)
+            val altPhys = AltitudePhysiologyEngine.evaluate(fix.altitudeM, lastBarometerHpa)
             repository.updateLiveTelemetry(
                 prevTelemetry.copy(
                     hasFix = true,
@@ -1022,7 +1043,11 @@ class LocationTrackerService : LifecycleService(), LocationListenerCompat, Senso
                     bearingDeg = fix.bearingDeg,
                     accuracyM = fix.accuracyM,
                     batteryPercent = batteryPct,
-                    timestampMs = fix.timestampMs
+                    timestampMs = fix.timestampMs,
+                    isMockFix = isMockFix,
+                    magneticDeclinationDeg = magDecl,
+                    magneticBearingDeg = magBrg,
+                    effectiveOxygenPct = altPhys.effectiveOxygenPct
                 )
             )
             return

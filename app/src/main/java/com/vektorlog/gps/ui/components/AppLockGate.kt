@@ -12,14 +12,17 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Backspace
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
@@ -31,6 +34,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -43,25 +47,50 @@ import androidx.compose.ui.unit.sp
 import com.vektorlog.gps.R
 import com.vektorlog.gps.domain.AppSecurityLockEngine
 import com.vektorlog.gps.ui.theme.VektorColors
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 /**
  * Full-screen OLED PIN Vault Lock overlay protecting local location history, maps, and exports.
- * Uses constant-time PBKDF2-SHA256 verification and exponential brute-force lockout cooldowns.
+ * Uses off-main-thread constant-time PBKDF2-SHA256 verification and persisted exponential
+ * brute-force lockout cooldowns that survive rotation and app restarts.
  */
 @Composable
 fun AppLockGateOverlay(
     storedPinHash: String,
     onUnlocked: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    persistedFailedAttempts: Int = 0,
+    persistedLockedUntilMs: Long = 0L,
+    onAttemptStateChanged: (failedAttempts: Int, lockedUntilEpochMs: Long) -> Unit = { _, _ -> }
 ) {
+    val scope = rememberCoroutineScope()
     var enteredPin by remember { mutableStateOf("") }
-    var failedAttempts by remember { mutableIntStateOf(0) }
-    var lockedUntilMs by remember { mutableLongStateOf(0L) }
+    var failedAttempts by remember { mutableIntStateOf(persistedFailedAttempts) }
+    var lockedUntilMs by remember { mutableLongStateOf(persistedLockedUntilMs) }
     var cooldownRemainingSec by remember { mutableIntStateOf(0) }
     var errorMessage by remember { mutableStateOf(false) }
+    var isVerifying by remember { mutableStateOf(false) }
+
+    LaunchedEffect(persistedFailedAttempts, persistedLockedUntilMs) {
+        if (persistedFailedAttempts > failedAttempts) {
+            failedAttempts = persistedFailedAttempts
+        }
+        if (persistedLockedUntilMs > lockedUntilMs) {
+            lockedUntilMs = persistedLockedUntilMs
+        }
+    }
 
     LaunchedEffect(lockedUntilMs) {
+        val now = System.currentTimeMillis()
+        // Clamp against backward wall-clock drift so lockout never freezes indefinitely
+        if (lockedUntilMs > now + 300_000L) {
+            val clamped = now + 300_000L
+            lockedUntilMs = clamped
+            onAttemptStateChanged(failedAttempts, clamped)
+        }
         while (lockedUntilMs > System.currentTimeMillis()) {
             cooldownRemainingSec = ((lockedUntilMs - System.currentTimeMillis() + 999L) / 1000L).toInt().coerceAtLeast(1)
             delay(500L)
@@ -70,24 +99,38 @@ fun AppLockGateOverlay(
     }
 
     fun submitAttempt() {
-        if (enteredPin.length < 4 || cooldownRemainingSec > 0) return
-        val outcome = AppSecurityLockEngine.evaluatePinAttempt(
-            candidatePin = enteredPin,
-            storedRecord = storedPinHash,
-            priorFailedAttempts = failedAttempts,
-            lockedUntilEpochMs = lockedUntilMs,
-            nowMs = System.currentTimeMillis()
-        )
-        if (outcome.unlocked) {
-            enteredPin = ""
-            errorMessage = false
-            onUnlocked()
-        } else {
-            failedAttempts = outcome.failedAttempts
-            lockedUntilMs = outcome.lockedUntilEpochMs
-            cooldownRemainingSec = outcome.remainingCooldownSec
-            enteredPin = ""
-            errorMessage = true
+        if (isVerifying || enteredPin.length < 4 || cooldownRemainingSec > 0) return
+        val candidate = enteredPin
+        val priorFails = failedAttempts
+        val currentLockUntil = lockedUntilMs
+        isVerifying = true
+        scope.launch {
+            val outcome = withContext(Dispatchers.Default) {
+                AppSecurityLockEngine.evaluatePinAttempt(
+                    candidatePin = candidate,
+                    storedRecord = storedPinHash,
+                    priorFailedAttempts = priorFails,
+                    lockedUntilEpochMs = currentLockUntil,
+                    nowMs = System.currentTimeMillis()
+                )
+            }
+            isVerifying = false
+            if (outcome.unlocked) {
+                enteredPin = ""
+                failedAttempts = 0
+                lockedUntilMs = 0L
+                cooldownRemainingSec = 0
+                errorMessage = false
+                onAttemptStateChanged(0, 0L)
+                onUnlocked()
+            } else {
+                failedAttempts = outcome.failedAttempts
+                lockedUntilMs = outcome.lockedUntilEpochMs
+                cooldownRemainingSec = outcome.remainingCooldownSec
+                enteredPin = ""
+                errorMessage = true
+                onAttemptStateChanged(outcome.failedAttempts, outcome.lockedUntilEpochMs)
+            }
         }
     }
 
@@ -95,6 +138,7 @@ fun AppLockGateOverlay(
         modifier = modifier
             .fillMaxSize()
             .background(MaterialTheme.colorScheme.background)
+            .verticalScroll(rememberScrollState())
             .padding(24.dp),
         contentAlignment = Alignment.Center
     ) {
@@ -178,12 +222,12 @@ fun AppLockGateOverlay(
                         row.forEach { digit ->
                             OutlinedButton(
                                 onClick = {
-                                    if (enteredPin.length < 8 && cooldownRemainingSec == 0) {
+                                    if (!isVerifying && enteredPin.length < 8 && cooldownRemainingSec == 0) {
                                         enteredPin += digit
                                         errorMessage = false
                                     }
                                 },
-                                enabled = cooldownRemainingSec == 0,
+                                enabled = !isVerifying && cooldownRemainingSec == 0,
                                 modifier = Modifier
                                     .weight(1f)
                                     .height(52.dp),
@@ -201,9 +245,9 @@ fun AppLockGateOverlay(
                 ) {
                     OutlinedButton(
                         onClick = {
-                            if (enteredPin.isNotEmpty()) enteredPin = enteredPin.dropLast(1)
+                            if (!isVerifying && enteredPin.isNotEmpty()) enteredPin = enteredPin.dropLast(1)
                         },
-                        enabled = enteredPin.isNotEmpty() && cooldownRemainingSec == 0,
+                        enabled = !isVerifying && enteredPin.isNotEmpty() && cooldownRemainingSec == 0,
                         modifier = Modifier
                             .weight(1f)
                             .height(52.dp),
@@ -213,12 +257,12 @@ fun AppLockGateOverlay(
                     }
                     OutlinedButton(
                         onClick = {
-                            if (enteredPin.length < 8 && cooldownRemainingSec == 0) {
+                            if (!isVerifying && enteredPin.length < 8 && cooldownRemainingSec == 0) {
                                 enteredPin += "0"
                                 errorMessage = false
                             }
                         },
-                        enabled = cooldownRemainingSec == 0,
+                        enabled = !isVerifying && cooldownRemainingSec == 0,
                         modifier = Modifier
                             .weight(1f)
                             .height(52.dp),
@@ -228,13 +272,21 @@ fun AppLockGateOverlay(
                     }
                     Button(
                         onClick = { submitAttempt() },
-                        enabled = enteredPin.length >= 4 && cooldownRemainingSec == 0,
+                        enabled = !isVerifying && enteredPin.length >= 4 && cooldownRemainingSec == 0,
                         modifier = Modifier
                             .weight(1f)
                             .height(52.dp),
                         shape = RoundedCornerShape(14.dp)
                     ) {
-                        Text(stringResource(R.string.lock_screen_unlock_btn), fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                        if (isVerifying) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(18.dp),
+                                strokeWidth = 2.dp,
+                                color = MaterialTheme.colorScheme.onPrimary
+                            )
+                        } else {
+                            Text(stringResource(R.string.lock_screen_unlock_btn), fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                        }
                     }
                 }
                 Spacer(Modifier.height(2.dp))

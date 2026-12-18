@@ -130,10 +130,7 @@ object CriticalSpeedEngine {
             }
 
             if (v > csMps) {
-                // Deplete anaerobic reserve above CS
-                if (!inMatch) {
-                    peakBeforeSurge = dBal
-                }
+                // Deplete anaerobic reserve above CS (keep peakBeforeSurge as the pre-surge high-water mark)
                 val expended = (v - csMps) * dtSec
                 dBal = max(0.0, dBal - expended)
                 val dropFraction = (peakBeforeSurge - dBal) / dPrimeM
@@ -150,6 +147,9 @@ object CriticalSpeedEngine {
                 dBal = min(dPrimeM, max(0.0, dBal))
                 if (inMatch && dBal / dPrimeM >= 0.60) {
                     inMatch = false
+                    peakBeforeSurge = dBal
+                } else if (!inMatch && dBal > peakBeforeSurge) {
+                    peakBeforeSurge = dBal
                 }
             }
 

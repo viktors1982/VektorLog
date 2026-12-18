@@ -66,6 +66,11 @@ class GnssSecuritySentinel {
     private var lastLat: Double? = null
     private var lastLon: Double? = null
     private var lastTimeMs: Long = 0L
+    private var lastLocationFlags: Set<GnssSecurityFlag> = emptySet()
+    private var lastLocationPenalty: Int = 0
+    private var lastLocationWasMock: Boolean = false
+    private var lastLocationClockDeltaSec: Float = 0f
+    private var lastLocationEvalMs: Long = 0L
 
     @Synchronized
     fun reset() {
@@ -75,6 +80,11 @@ class GnssSecuritySentinel {
         lastLat = null
         lastLon = null
         lastTimeMs = 0L
+        lastLocationFlags = emptySet()
+        lastLocationPenalty = 0
+        lastLocationWasMock = false
+        lastLocationClockDeltaSec = 0f
+        lastLocationEvalMs = 0L
     }
 
     @Synchronized
@@ -88,13 +98,13 @@ class GnssSecuritySentinel {
         speedMps: Float,
         accuracyM: Float
     ): LiveGnssSecurityStatus {
-        val flags = LinkedHashSet<GnssSecurityFlag>()
-        var penalty = 0
+        val locFlags = LinkedHashSet<GnssSecurityFlag>()
+        var locPenalty = 0
 
         // 1. OS Mock Location Flag (hard signal)
         if (isMockProvider) {
-            flags.add(GnssSecurityFlag.MOCK_LOCATION_PROVIDER)
-            penalty += 75
+            locFlags.add(GnssSecurityFlag.MOCK_LOCATION_PROVIDER)
+            locPenalty += 75
         }
 
         // 2. GNSS timestamp vs device system clock divergence (> 15 seconds)
@@ -104,35 +114,99 @@ class GnssSecuritySentinel {
             0f
         }
         if (clockDeltaSec > 15f) {
-            flags.add(GnssSecurityFlag.CLOCK_DRIFT_ANOMALY)
-            penalty += if (clockDeltaSec > 120f) 35 else 18
+            locFlags.add(GnssSecurityFlag.CLOCK_DRIFT_ANOMALY)
+            locPenalty += if (clockDeltaSec > 120f) 35 else 18
         }
 
-        // 3. Kinematic Teleport Spike check
+        // 3. Kinematic Teleport Spike check (skip coarse cell/network jumps with accuracy > 150m)
         val prevLat = lastLat
         val prevLon = lastLon
         val prevTs = lastTimeMs
+        val accurateFix = !accuracyM.isFinite() || accuracyM <= 150f
         if (prevLat != null && prevLon != null && prevTs > 0L && latitude.isFinite() && longitude.isFinite()) {
             val dtSec = (fixTimestampMs - prevTs) / 1000.0
             if (dtSec < -1.0) {
-                flags.add(GnssSecurityFlag.NON_MONOTONIC_TIME)
-                penalty += 25
-            } else if (dtSec >= 0.25 && dtSec <= 300.0) {
+                locFlags.add(GnssSecurityFlag.NON_MONOTONIC_TIME)
+                locPenalty += 25
+            } else if (accurateFix && dtSec >= 0.25 && dtSec <= 300.0) {
                 val distM = GeoMath.distanceMeters(prevLat, prevLon, latitude, longitude)
                 val impliedSpeed = distM / dtSec
                 if (distM > 250.0 && impliedSpeed > 340.0) { // > Mach 1 teleport
-                    flags.add(GnssSecurityFlag.KINEMATIC_TELEPORT_SPIKE)
-                    penalty += 40
+                    locFlags.add(GnssSecurityFlag.KINEMATIC_TELEPORT_SPIKE)
+                    locPenalty += 40
                 }
             }
         }
-        if (latitude.isFinite() && longitude.isFinite() && fixTimestampMs > 0L) {
+        if (latitude.isFinite() && longitude.isFinite() && fixTimestampMs > 0L && accurateFix) {
             lastLat = latitude
             lastLon = longitude
             lastTimeMs = fixTimestampMs
         }
 
+        val evalNowMs = if (systemWallTimeMs > 0L) systemWallTimeMs else fixTimestampMs
+        lastLocationFlags = locFlags
+        lastLocationPenalty = locPenalty
+        lastLocationWasMock = isMockProvider
+        lastLocationClockDeltaSec = clockDeltaSec
+        lastLocationEvalMs = evalNowMs
+
         // 4. Satellite RF & Sky-Geometry C/N0 Analysis
+        val (rfFlags, rfPenalty, cn0StdDev) = evaluateSatelliteSignalsLocked(gnss)
+        val allFlags = LinkedHashSet<GnssSecurityFlag>(locFlags.size + rfFlags.size).apply {
+            addAll(locFlags)
+            addAll(rfFlags)
+        }
+        val score = (100 - (locPenalty + rfPenalty)).coerceIn(0, 100)
+        val level = classifyThreatLevel(score, isMockProvider)
+
+        return LiveGnssSecurityStatus(
+            trustScore = score,
+            threatLevel = level,
+            flags = allFlags,
+            cn0StdDevDbHz = cn0StdDev,
+            baselineCn0DbHz = baselineCn0,
+            clockDeltaSec = clockDeltaSec,
+            isMockLocation = isMockProvider,
+            evaluatedAtMs = evalNowMs
+        )
+    }
+
+    /**
+     * Evaluates satellite RF signals directly from `GnssStatus.Callback.onSatelliteStatusChanged`
+     * so broadband RF jamming wipeouts (where `onLocationChanged` stops firing completely!)
+     * and C/N0 spoofing signatures still raise immediate alerts at 1 Hz.
+     */
+    @Synchronized
+    fun evaluateSatelliteOnly(gnss: GnssSnapshot, nowMs: Long): LiveGnssSecurityStatus {
+        val (rfFlags, rfPenalty, cn0StdDev) = evaluateSatelliteSignalsLocked(gnss)
+        val keepRecentLoc = lastLocationEvalMs > 0L && (nowMs - lastLocationEvalMs) in 0L..15_000L
+        val locFlags = if (keepRecentLoc) lastLocationFlags else emptySet()
+        val locPenalty = if (keepRecentLoc) lastLocationPenalty else 0
+        val isMock = keepRecentLoc && lastLocationWasMock
+        val clockDelta = if (keepRecentLoc) lastLocationClockDeltaSec else 0f
+
+        val allFlags = LinkedHashSet<GnssSecurityFlag>(locFlags.size + rfFlags.size).apply {
+            addAll(locFlags)
+            addAll(rfFlags)
+        }
+        val score = (100 - (locPenalty + rfPenalty)).coerceIn(0, 100)
+        val level = classifyThreatLevel(score, isMock)
+
+        return LiveGnssSecurityStatus(
+            trustScore = score,
+            threatLevel = level,
+            flags = allFlags,
+            cn0StdDevDbHz = cn0StdDev,
+            baselineCn0DbHz = baselineCn0,
+            clockDeltaSec = clockDelta,
+            isMockLocation = isMock,
+            evaluatedAtMs = nowMs
+        )
+    }
+
+    private fun evaluateSatelliteSignalsLocked(gnss: GnssSnapshot): Triple<Set<GnssSecurityFlag>, Int, Float?> {
+        val flags = LinkedHashSet<GnssSecurityFlag>()
+        var penalty = 0
         val validSats = gnss.satellites.filter { it.cn0DbHz > 0f && it.cn0DbHz.isFinite() }
         var cn0StdDev: Float? = null
         if (validSats.size >= 5) {
@@ -192,23 +266,10 @@ class GnssSecuritySentinel {
         } else if (baselineCn0 != null && baselineCn0!! >= 24f && (baselineSatCount ?: 0f) >= 7f && gnss.usedInFix == 0 && gnss.totalVisible <= 2) {
             // Sudden total wipeout of lock from strong baseline
             flags.add(GnssSecurityFlag.BROADBAND_JAMMING_DROP)
-            penalty += 30
+            penalty += 35
         }
 
-        // Suppress minor false alarm if accuracy/speed is completely uninitialized (cold start before fix)
-        val score = (100 - penalty).coerceIn(0, 100)
-        val level = classifyThreatLevel(score, isMockProvider)
-
-        return LiveGnssSecurityStatus(
-            trustScore = score,
-            threatLevel = level,
-            flags = flags,
-            cn0StdDevDbHz = cn0StdDev,
-            baselineCn0DbHz = baselineCn0,
-            clockDeltaSec = clockDeltaSec,
-            isMockLocation = isMockProvider,
-            evaluatedAtMs = if (systemWallTimeMs > 0L) systemWallTimeMs else fixTimestampMs
-        )
+        return Triple(flags, penalty, cn0StdDev)
     }
 
     companion object {
@@ -240,12 +301,18 @@ class GnssSecuritySentinel {
             var teleports = 0
             var timeReversals = 0
             var impossibleSpeeds = 0
-            var zeroAccCount = 0
+            var liveGnssZeroAccCount = 0
+            var liveGnssCount = 0
             var mockProviders = 0
 
             for (i in points.indices) {
                 val p = points[i]
-                if (p.accuracyM <= 0.05f) zeroAccCount++
+                val isLiveGnssProvider = p.provider.equals("gps", ignoreCase = true) ||
+                    p.provider.equals("fused", ignoreCase = true)
+                if (isLiveGnssProvider) {
+                    liveGnssCount++
+                    if (p.accuracyM <= 0.05f) liveGnssZeroAccCount++
+                }
                 if (p.provider.contains("mock", ignoreCase = true) || p.provider.contains("fake", ignoreCase = true)) {
                     mockProviders++
                 }
@@ -269,7 +336,11 @@ class GnssSecuritySentinel {
                 }
             }
 
-            val zeroAccRatio = zeroAccCount.toFloat() / points.size.toFloat()
+            val zeroAccRatio = if (liveGnssCount > 0) {
+                liveGnssZeroAccCount.toFloat() / liveGnssCount.toFloat()
+            } else {
+                0f
+            }
             val flags = LinkedHashSet<GnssSecurityFlag>()
             var penalty = 0
 
@@ -289,8 +360,9 @@ class GnssSecuritySentinel {
                 flags.add(GnssSecurityFlag.KINEMATIC_TELEPORT_SPIKE)
                 penalty += (impossibleSpeeds * 6).coerceAtMost(20)
             }
-            // Genuine GNSS receivers report non-zero horizontal accuracy; 90%+ zero accuracy suggests synthetic/mock GPX injection
-            if (points.size >= 10 && zeroAccRatio >= 0.90f) {
+            // Genuine live GNSS receivers report non-zero horizontal accuracy; 90%+ zero accuracy on claimed
+            // live GPS/Fused points (ignoring imported GPX/KML/Timeline tracks) indicates synthetic injection
+            if (liveGnssCount >= 10 && zeroAccRatio >= 0.90f) {
                 flags.add(GnssSecurityFlag.FLAT_CN0_SPOOF_SIGNATURE)
                 penalty += 15
             }

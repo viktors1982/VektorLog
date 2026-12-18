@@ -93,7 +93,7 @@ object MagneticDeclinationEngine {
             (-G31 * s1 + H31 * c1) * p31 + 2.0 * (-G32 * s2 + H32 * c2) * p32 + 3.0 * (-G33 * s3 + H33 * c3) * p33
         val yEast = -dVdLon / sinThetaSafe
 
-        return Math.toDegrees(atan2(yEast, xNorth)).toFloat().coerceIn(-90f, 90f)
+        return Math.toDegrees(atan2(yEast, xNorth)).toFloat().coerceIn(-180f, 180f)
     }
 
     /**

@@ -99,7 +99,7 @@ object PowerPhysicsEngine {
         val powerSamples = DoubleArray(sorted.size)
         val timeSec = DoubleArray(sorted.size)
         val t0 = sorted.first().timestampMs
-        var prevSpeed = sorted.first().speedMps.toDouble().coerceAtLeast(0.0)
+        var prevSpeed = sorted.first().speedMps.let { if (it.isFinite() && it > 0f) it.toDouble() else 0.0 }
 
         var weightedWattsSum = 0.0
         var activeTimeSec = 0.0
@@ -143,21 +143,41 @@ object PowerPhysicsEngine {
         if (activeTimeSec < 5.0 || maxWatts < 10.0) return invalidSummary()
         val avgWatts = weightedWattsSum / activeTimeSec
 
-        // Resample to 1 Hz uniform power array (capped at 24h) for exact Coggan 30s Normalized Power & Peak Windows
-        val totalSpanSec = timeSec.last().toInt().coerceIn(1, 86_400)
-        val oneHz = DoubleArray(totalSpanSec + 1)
-        var cursor = 0
-        for (s in 0..totalSpanSec) {
-            while (cursor + 1 < sorted.size && timeSec[cursor + 1] < s.toDouble()) {
-                cursor++
+        // Build gap-aware 1 Hz active segments (recording pauses > 60s split segments instead of
+        // smearing pre-pause watts across cafe stops or bridging separate surges).
+        val segments = ArrayList<DoubleArray>()
+        val curSeg = ArrayList<Double>()
+        var totalOneHz = 0
+        val maxTotalOneHz = 86_400
+        curSeg.add(powerSamples[0])
+        totalOneHz++
+        for (i in 1 until sorted.size) {
+            if (totalOneHz >= maxTotalOneHz) break
+            val dtSec = ((sorted[i].timestampMs - sorted[i - 1].timestampMs) / 1000.0)
+            if (dtSec > 60.0) {
+                if (curSeg.isNotEmpty()) {
+                    segments.add(curSeg.toDoubleArray())
+                    curSeg.clear()
+                }
+                curSeg.add(powerSamples[i])
+                totalOneHz++
+            } else if (dtSec >= 0.5) {
+                val steps = dtSec.toInt().coerceIn(1, minOf(60, maxTotalOneHz - totalOneHz))
+                val w = powerSamples[i]
+                repeat(steps) {
+                    curSeg.add(w)
+                    totalOneHz++
+                }
             }
-            oneHz[s] = powerSamples[cursor]
+        }
+        if (curSeg.isNotEmpty()) {
+            segments.add(curSeg.toDoubleArray())
         }
 
-        val np = computeNormalizedPower(oneHz, avgWatts)
-        val peak5s = peakRollingMean(oneHz, 5)
-        val peak60s = peakRollingMean(oneHz, 60)
-        val peak300s = peakRollingMean(oneHz, 300)
+        val np = computeNormalizedPowerSegmented(segments, avgWatts)
+        val peak5s = segments.maxOfOrNull { peakRollingMean(it, 5) } ?: 0.0
+        val peak60s = segments.maxOfOrNull { peakRollingMean(it, 60) } ?: 0.0
+        val peak300s = segments.maxOfOrNull { peakRollingMean(it, 300) } ?: 0.0
         val vi = if (avgWatts > 1.0) (np / avgWatts).toFloat().coerceIn(1.0f, 3.0f) else 1.0f
 
         // Downsample watts series for Canvas chart
@@ -185,21 +205,26 @@ object PowerPhysicsEngine {
     }
 
     /**
-     * Coggan Normalized Power: 30s rolling average raised to 4th power, averaged, then 4th root.
+     * Coggan Normalized Power across contiguous 1 Hz segments (excluding >60s recording pauses):
+     * 30s rolling average raised to 4th power, averaged across all valid 30s windows, then 4th root.
      */
-    private fun computeNormalizedPower(oneHz: DoubleArray, fallbackAvg: Double): Double {
-        if (oneHz.size < 30) return fallbackAvg
-        var windowSum = 0.0
-        for (i in 0 until 30) windowSum += oneHz[i]
-        var fourthSum = (windowSum / 30.0).pow(4.0)
-        var count = 1
-        for (i in 30 until oneHz.size) {
-            windowSum += oneHz[i] - oneHz[i - 30]
-            val mean30 = windowSum / 30.0
-            fourthSum += mean30.pow(4.0)
+    private fun computeNormalizedPowerSegmented(segments: List<DoubleArray>, fallbackAvg: Double): Double {
+        var fourthSum = 0.0
+        var count = 0
+        for (seg in segments) {
+            if (seg.size < 30) continue
+            var windowSum = 0.0
+            for (i in 0 until 30) windowSum += seg[i]
+            fourthSum += (windowSum / 30.0).pow(4.0)
             count++
+            for (i in 30 until seg.size) {
+                windowSum += seg[i] - seg[i - 30]
+                val mean30 = windowSum / 30.0
+                fourthSum += mean30.pow(4.0)
+                count++
+            }
         }
-        return (fourthSum / count).pow(0.25)
+        return if (count > 0) (fourthSum / count).pow(0.25) else fallbackAvg
     }
 
     private fun peakRollingMean(oneHz: DoubleArray, windowSec: Int): Double {

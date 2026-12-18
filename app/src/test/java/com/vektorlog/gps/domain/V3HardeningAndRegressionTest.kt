@@ -1,0 +1,443 @@
+package com.vektorlog.gps.domain
+
+import com.vektorlog.gps.data.local.SavedPlaceEntity
+import com.vektorlog.gps.data.local.TrackEntity
+import com.vektorlog.gps.data.local.TrackPointEntity
+import com.vektorlog.gps.data.local.WaypointEntity
+import com.vektorlog.gps.data.model.GnssConstellation
+import com.vektorlog.gps.data.model.GnssSnapshot
+import com.vektorlog.gps.data.model.PlaceCategory
+import com.vektorlog.gps.data.model.SatelliteInfo
+import com.vektorlog.gps.data.model.TransportMode
+import com.vektorlog.gps.data.model.WaypointCategory
+import org.json.JSONObject
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import java.io.ByteArrayInputStream
+import kotlin.math.PI
+import kotlin.math.cos
+import kotlin.math.sin
+
+class V3HardeningAndRegressionTest {
+
+    @Test
+    fun appSecurityLock_preventsRotationProcessDeathAndClockTamperBypass() {
+        val tokenA = "proc-aaa"
+        val tokenB = "proc-bbb"
+
+        // Cold start locks when enabled
+        assertTrue(AppSecurityLockEngine.resolveInitialLockState(true, false, null, null, tokenA))
+        // Disabled lock stays unlocked
+        assertFalse(AppSecurityLockEngine.resolveInitialLockState(false, false, null, null, tokenA))
+        // Same-process rotation while LOCKED must STAY LOCKED (critical security invariant!)
+        assertTrue(AppSecurityLockEngine.resolveInitialLockState(true, true, true, tokenA, tokenA))
+        // Same-process rotation while UNLOCKED stays unlocked
+        assertFalse(AppSecurityLockEngine.resolveInitialLockState(true, true, false, tokenA, tokenA))
+        // Missing saved lock flag fails closed
+        assertTrue(AppSecurityLockEngine.resolveInitialLockState(true, true, null, tokenA, tokenA))
+        // OS process death (different process token even if savedLockState was false) MUST re-lock!
+        assertTrue(AppSecurityLockEngine.resolveInitialLockState(true, true, false, tokenA, tokenB))
+
+        // Backward clock jump during background fails closed
+        assertTrue(
+            AppSecurityLockEngine.shouldRelockAfterBackground(
+                appLockEnabled = true,
+                hasConfiguredPin = true,
+                backgroundedAtMs = 5_000_000L,
+                resumedAtMs = 4_999_000L,
+                timeoutSeconds = 60
+            )
+        )
+
+        // Backward clock jump during cooldown clamps remaining lockout to <= 300s
+        val hash = AppSecurityLockEngine.hashPin("1357", iterations = 15_000)
+        val outcome = AppSecurityLockEngine.evaluatePinAttempt(
+            candidatePin = "1357",
+            storedRecord = hash,
+            priorFailedAttempts = 5,
+            lockedUntilEpochMs = 9_999_999_999_000L,
+            nowMs = 1_730_000_000_000L
+        )
+        assertFalse(outcome.unlocked)
+        assertTrue("Clamped cooldown must be <= 300s, got ${outcome.remainingCooldownSec}", outcome.remainingCooldownSec <= 300)
+    }
+
+    @Test
+    fun gnssSecurity_detectsRfJammingWipeoutWithoutLocationFixAndDoesNotFlagImportedGpx() {
+        val sentinel = GnssSecuritySentinel()
+        val t0 = 1_730_000_000_000L
+        val strongSats = (1..8).map { sv ->
+            SatelliteInfo(sv, if (sv % 2 == 0) GnssConstellation.GPS else GnssConstellation.GALILEO, sv * 40f, 15f + sv * 8f, 24f + sv * 2f, true)
+        }
+        val strongGnss = GnssSnapshot(strongSats, totalVisible = 8, usedInFix = 8, avgCn0DbHz = 33f)
+        val baseline = sentinel.evaluateLive(strongGnss, 56.95, 24.10, t0, t0, false, 2f, 4f)
+        assertEquals(SecurityThreatLevel.SECURE, baseline.threatLevel)
+
+        // Simulate broadband RF jammer wiping out all satellites: onLocationChanged stops firing,
+        // only evaluateSatelliteOnly receives empty GNSS status -> MUST flag BROADBAND_JAMMING_DROP!
+        val wiped = GnssSnapshot(emptyList(), totalVisible = 0, usedInFix = 0, avgCn0DbHz = 0f)
+        val jammed = sentinel.evaluateSatelliteOnly(wiped, t0 + 2_000L)
+        assertTrue(GnssSecurityFlag.BROADBAND_JAMMING_DROP in jammed.flags)
+        assertTrue("Jamming wipeout must drop trust score <= 65, got ${jammed.trustScore}", jammed.trustScore <= 65)
+
+        // Imported GPX track with legitimate accuracyM = 0f (GPX omits horizontal accuracy) must score 100 SECURE
+        val importedGpxPts = (0 until 20).map { i ->
+            TrackPointEntity(
+                trackId = 1,
+                timestampMs = t0 + i * 5_000L,
+                latitude = 56.95 + i * 0.0002,
+                longitude = 24.10,
+                accuracyM = 0f,
+                provider = "gpx"
+            )
+        }
+        val gpxAudit = GnssSecuritySentinel.auditTrackSecurity(importedGpxPts)
+        assertEquals(100, gpxAudit.trustScore)
+        assertEquals(SecurityThreatLevel.SECURE, gpxAudit.threatLevel)
+        assertTrue(gpxAudit.flags.isEmpty())
+
+        // Claimed live "gps" points with 100% zero accuracy are still flagged as anomalous
+        val syntheticGpsPts = importedGpxPts.map { it.copy(provider = "gps") }
+        val syntheticAudit = GnssSecuritySentinel.auditTrackSecurity(syntheticGpsPts)
+        assertTrue(syntheticAudit.trustScore < 100)
+    }
+
+    @Test
+    fun encryptedVault_authenticatesAllHeaderFieldsSnifferIgnoresPlainNotesAndFullBackupRoundTrips() {
+        val track = TrackEntity(
+            id = 5L,
+            name = "Contains VEKTORLOG_VAULT_V1 note",
+            notes = "Discussing \"VEKTORLOG_VAULT_V1\" in plain notes",
+            startedAtMs = 1_730_000_000_000L,
+            endedAtMs = 1_730_000_120_000L,
+            transportMode = TransportMode.CYCLING,
+            distanceMeters = 600.0,
+            pointCount = 5
+        )
+        val pts = (0 until 5).map { i ->
+            TrackPointEntity(
+                trackId = 5L,
+                timestampMs = 1_730_000_000_000L + i * 10_000L,
+                latitude = 56.95 + i * 0.001,
+                longitude = 24.10,
+                altitudeM = 15.0 + i,
+                speedMps = 6.0f,
+                accuracyM = 4.0f
+            )
+        }
+        val wpt = WaypointEntity(
+            id = 1L,
+            trackId = 5L,
+            timestampMs = 1_730_000_020_000L,
+            latitude = 56.952,
+            longitude = 24.10,
+            title = "Water Stop",
+            category = WaypointCategory.WATER
+        )
+        val place = SavedPlaceEntity(
+            id = 1L,
+            name = "Home Base",
+            category = PlaceCategory.HOME,
+            latitude = 56.95,
+            longitude = 24.10,
+            radiusMeters = 150f,
+            isPrivacyZone = true,
+            notifyOnEnter = false,
+            notifyOnExit = false,
+            createdAtMs = 1_730_000_000_000L
+        )
+        val plainBackup = TrackExporter.exportFullBackupJson(listOf(track), mapOf(5L to pts), listOf(wpt), listOf(place))
+
+        // Plaintext VektorLog backup mentioning VEKTORLOG_VAULT_V1 inside track notes MUST NOT sniff as encrypted vault!
+        assertFalse(EncryptedVaultEngine.isEncryptedVault(plainBackup.content))
+
+        // Encrypt -> Decrypt -> ImportAuto full round-trip preserves tracks, waypoints & saved places
+        val vault = EncryptedVaultEngine.encryptBackup(plainBackup.content, "VaultPass#2026".toCharArray(), iterations = 15_000)
+        assertTrue(EncryptedVaultEngine.isEncryptedVault(vault.content))
+
+        val decrypted = EncryptedVaultEngine.decryptBackup(vault.content, "VaultPass#2026".toCharArray())
+        assertTrue(decrypted is VaultDecryptResult.Success)
+        val imported = TrackImporter.importAuto((decrypted as VaultDecryptResult.Success).plaintextJson, "vault")
+        assertEquals("VEKTORLOG_JSON", imported.sourceFormat)
+        assertEquals(1, imported.tracks.size)
+        assertEquals(5, imported.tracks.first().points.size)
+        assertEquals(1, imported.waypoints.size)
+        assertEquals(1, imported.places.size)
+        assertEquals(0, imported.waypointTrackIndexMap[0])
+
+        // Tampering with createdAtUtc header field MUST FAIL GCM authentication tag (AAD binding!)
+        val tamperedDateObj = JSONObject(vault.content).put("createdAtUtc", "2099-01-01T00:00:00Z")
+        val tamperedDateRes = EncryptedVaultEngine.decryptBackup(tamperedDateObj.toString(), "VaultPass#2026".toCharArray())
+        assertTrue(tamperedDateRes is VaultDecryptResult.Failure)
+        assertEquals(VaultError.WRONG_PASSWORD_OR_TAMPERED, (tamperedDateRes as VaultDecryptResult.Failure).error)
+
+        // Downgrading aadVersion from 2 to 1 MUST FAIL GCM tag check
+        val downgradeObj = JSONObject(vault.content).put("aadVersion", 1)
+        val downgradeRes = EncryptedVaultEngine.decryptBackup(downgradeObj.toString(), "VaultPass#2026".toCharArray())
+        assertTrue(downgradeRes is VaultDecryptResult.Failure)
+        assertEquals(VaultError.WRONG_PASSWORD_OR_TAMPERED, (downgradeRes as VaultDecryptResult.Failure).error)
+
+        // Tampering cipher algorithm header MUST FAIL validation
+        val badCipherObj = JSONObject(vault.content).put("cipher", "AES-128-ECB")
+        val badCipherRes = EncryptedVaultEngine.decryptBackup(badCipherObj.toString(), "VaultPass#2026".toCharArray())
+        assertTrue(badCipherRes is VaultDecryptResult.Failure)
+        assertEquals(VaultError.INVALID_FORMAT, (badCipherRes as VaultDecryptResult.Failure).error)
+
+        // Bounded stream reader enforces byte cap cleanly
+        val hugeStream = ByteArrayInputStream(ByteArray(2048) { 'A'.code.toByte() })
+        assertNull(EncryptedVaultEngine.readBoundedVaultText(hugeStream, maxBytes = 1024))
+        val okStream = ByteArrayInputStream("{\"ok\":true}".toByteArray())
+        assertEquals("{\"ok\":true}", EncryptedVaultEngine.readBoundedVaultText(okStream, maxBytes = 1024))
+    }
+
+    @Test
+    fun trackIntegrity_replaysCheckpointsAndRejectsCheckpointTampering() {
+        val track = TrackEntity(id = 9L, name = "Audit Run", startedAtMs = 1_730_000_000_000L, pointCount = 12)
+        val pts = (0 until 12).map { i ->
+            TrackPointEntity(
+                trackId = 9L,
+                timestampMs = 1_730_000_000_000L + i * 5_000L,
+                latitude = 56.95 + i * 0.0004,
+                longitude = 24.10 + i * 0.0002,
+                altitudeM = -0.0, // signed zero edge case
+                speedMps = 3.2f,
+                accuracyM = 4.5f,
+                satellitesUsed = 11,
+                provider = "gps"
+            )
+        }
+        val exported = TrackIntegrityEngine.exportForensicProofJson(track, pts)
+        assertTrue(TrackIntegrityEngine.verifyProofCertificateJson(exported.content))
+
+        // Mutating a single checkpoint's latitude WITHOUT changing header seal/tip/merkle MUST FAIL verification!
+        val mutatedCoordRoot = JSONObject(exported.content)
+        mutatedCoordRoot.getJSONArray("checkpoints").getJSONObject(5).put("lat", 57.123456)
+        assertFalse(TrackIntegrityEngine.verifyProofCertificateJson(mutatedCoordRoot.toString()))
+
+        // Deleting checkpoints MUST FAIL verification!
+        val strippedCheckpoints = JSONObject(exported.content).put("checkpoints", org.json.JSONArray())
+        assertFalse(TrackIntegrityEngine.verifyProofCertificateJson(strippedCheckpoints.toString()))
+    }
+
+    @Test
+    fun geoPrivacyAndTrackExporter_shieldSinglePointEndpointWaypointsAndStripTimestamps() {
+        val t0 = 1_730_000_000_000L
+        val pts = (0 until 40).map { i ->
+            TrackPointEntity(
+                trackId = 1L,
+                timestampMs = t0 + i * 10_000L,
+                latitude = 56.95 + i * 0.0005, // ~55m per step => ~2.1 km total
+                longitude = 24.10,
+                altitudeM = 10.0,
+                speedMps = 5.5f
+            )
+        }
+        val homeWpt = WaypointEntity(trackId = 1L, timestampMs = t0, latitude = 56.95, longitude = 24.10, title = "Home")
+        val midWpt = WaypointEntity(trackId = 1L, timestampMs = t0 + 200_000L, latitude = 56.95 + 20 * 0.0005, longitude = 24.10, title = "Bridge")
+        val opts = PrivacyExportOptions(redactPrivacyZones = false, endpointTrimMeters = 300.0, stripTimestamps = true)
+
+        // Waypoint inside start crop zone MUST be removed while midpoint waypoint survives
+        val obf = GeoPrivacyObfuscator.obfuscate(pts, listOf(homeWpt, midWpt), emptyList(), opts)
+        assertEquals(1, obf.waypoints.size)
+        assertEquals("Bridge", obf.waypoints.first().title)
+        assertEquals(1, obf.endpointTrimmedWaypoints)
+
+        // Single-point track with endpointTrimMeters > 0 MUST return empty list (never leak origin)
+        val singleRes = GeoPrivacyObfuscator.obfuscate(listOf(pts.first()), listOf(homeWpt), emptyList(), opts)
+        assertTrue(singleRes.points.isEmpty())
+        assertTrue(singleRes.waypoints.isEmpty())
+
+        // Lambert W_{-1} near -1/e boundary never produces NaN
+        val nearBranch = GeoPrivacyObfuscator.lambertWMinus1(-1.0 / Math.E + 1e-14)
+        assertTrue(nearBranch.isFinite() && nearBranch <= -1.0)
+
+        // TCX & Markdown Report with stripTimestamps=true NEVER leak real start date (2024) even when 100% cropped
+        val shortTrack = TrackEntity(id = 1L, name = "Short Private Walk", startedAtMs = t0, transportMode = TransportMode.WALKING)
+        val cropAllOpts = PrivacyExportOptions(redactPrivacyZones = false, endpointTrimMeters = 5_000.0, stripTimestamps = true)
+        val tcx = TrackExporter.exportTcx(shortTrack, pts.take(3), emptyList(), false, cropAllOpts)
+        assertTrue(tcx.content.contains("2000-01-01T00:00:00Z"))
+        assertFalse(tcx.content.contains("2024-"))
+
+        val report = TrackExporter.exportAnalyticsReport(shortTrack, pts, emptyList(), false, opts)
+        assertTrue(report.content.contains("2000-01-01T00:00:00Z"))
+        assertFalse(report.content.contains("2024-"))
+
+        // GPX export with obfuscation round-trips cleanly through TrackImporter
+        val gpx = TrackExporter.exportGpx(shortTrack, pts, listOf(homeWpt, midWpt), emptyList(), false, opts)
+        val reimported = TrackImporter.importAuto(gpx.content, "obf.gpx")
+        assertEquals(1, reimported.tracks.size)
+        assertEquals(1, reimported.waypoints.size)
+        assertEquals(GeoPrivacyObfuscator.ANONYMIZED_EPOCH_MS, reimported.tracks.first().points.first().timestampMs)
+    }
+
+    @Test
+    fun criticalSpeed_countsBurnedMatchesDuring1HzModerateSurgesAboveCs() {
+        // 1 Hz simulation: CS = 4.0 m/s, D' = 200 m.
+        // Surge at 6.0 m/s (+2 m/s above CS) for 25s -> expends 50m = 25% of D' (reserve goes 100% -> 75%).
+        // Old bug reset peakBeforeSurge on every 1 Hz tick, making dropFraction=1% and matchesBurned=0!
+        val pts = ArrayList<TrackPointEntity>()
+        var lat = 56.95
+        val t0 = 1_730_000_000_000L
+        for (s in 0..120) {
+            val v = if (s in 10..34) 6.0f else 3.5f
+            if (s > 0) lat += v / 111_132.92
+            pts.add(TrackPointEntity(trackId = 1, timestampMs = t0 + s * 1_000L, latitude = lat, longitude = 24.10, speedMps = v))
+        }
+        val sim = CriticalSpeedEngine.simulateSkibaBalance(pts, csMps = 4.0f, dPrimeM = 200.0)
+        assertTrue(sim.isValid)
+        assertEquals("25% D' surge at 1 Hz must count as 1 match burned", 1, sim.matchesBurnedCount)
+        assertTrue("Min reserve should be ~75%, got ${sim.minReservePercent}", sim.minReservePercent in 70..80)
+    }
+
+    @Test
+    fun powerPhysics_doesNotSmearPrePauseWattsAcrossCafeStopGap() {
+        // 20 seconds of hard cycling (10 m/s), then 15-minute cafe stop gap (dt = 900s), then 20s easy (4 m/s)
+        val pts = ArrayList<TrackPointEntity>()
+        var lat = 56.95
+        val t0 = 1_730_000_000_000L
+        for (s in 0..20) {
+            if (s > 0) lat += 10.0 / 111_132.92
+            pts.add(TrackPointEntity(trackId = 1, timestampMs = t0 + s * 1_000L, latitude = lat, longitude = 24.10, speedMps = 10f))
+        }
+        val afterPauseMs = t0 + 920_000L // 15-min gap!
+        for (s in 0..20) {
+            if (s > 0) lat += 4.0 / 111_132.92
+            pts.add(TrackPointEntity(trackId = 1, timestampMs = afterPauseMs + s * 1_000L, latitude = lat, longitude = 24.10, speedMps = 4f))
+        }
+        val power = PowerPhysicsEngine.analyzeTrack(pts, TransportMode.CYCLING, 75.0)
+        assertTrue(power.isValid)
+        // Neither contiguous riding segment lasts 60s or 300s -> peak60s & peak300s MUST be 0 (not smeared from pause!)
+        assertEquals("Cafe pause must not fabricate 60s peak power", 0, power.peak60sWatts)
+        assertEquals("Cafe pause must not fabricate 300s peak power", 0, power.peak300sWatts)
+        assertTrue("5s peak power during 20s sprint should still be captured", power.peak5sWatts > 200)
+    }
+
+    @Test
+    fun routeGeometry_closedLoopReportsHighTortuosityNotOne() {
+        // 1 km radius circular loop returning to exact start point (crowFlies == 0m)
+        val pts = ArrayList<TrackPointEntity>()
+        val t0 = 1_730_000_000_000L
+        val centerLat = 56.95
+        val centerLon = 24.10
+        val radiusM = 500.0
+        for (i in 0..72) {
+            val ang = (i.toDouble() / 72.0) * 2.0 * PI
+            val dLat = (radiusM * cos(ang)) / 111_132.92
+            val dLon = (radiusM * sin(ang)) / (111_319.49 * cos(Math.toRadians(centerLat)))
+            pts.add(
+                TrackPointEntity(
+                    trackId = 1,
+                    timestampMs = t0 + i * 10_000L,
+                    latitude = centerLat + dLat,
+                    longitude = centerLon + dLon
+                )
+            )
+        }
+        val geom = RouteGeometryEngine.analyze(pts)
+        assertTrue(geom.isValid)
+        assertTrue("Closed loop straightness should be near 0, got ${geom.straightnessIndex}", geom.straightnessIndex < 0.05f)
+        assertTrue("Closed loop tortuosity must be high (>20x), got ${geom.tortuosityRatio}", geom.tortuosityRatio > 20f)
+    }
+
+    @Test
+    fun storageHealth_neverDeletesReversedLoopTrackOrDistinctEndRoutes() {
+        val originalLoop = TrackEntity(
+            id = 10,
+            name = "Forest Loop",
+            startedAtMs = 1_730_000_000_000L,
+            distanceMeters = 5_000.0,
+            pointCount = 300,
+            profileName = "SPORT",
+            startLat = 56.95,
+            startLon = 24.10,
+            endLat = 56.95,
+            endLon = 24.10
+        )
+        val reversedLoop = originalLoop.copy(
+            id = 11,
+            name = "Forest Loop (Reversed)",
+            profileName = "REVERSED"
+        )
+        val distinctSameStart = originalLoop.copy(
+            id = 12,
+            name = "Different Destination",
+            endLat = 56.99,
+            endLon = 24.15
+        )
+        val report = StorageHealthEngine.analyze(listOf(originalLoop, reversedLoop, distinctSameStart))
+        assertTrue("Reversed track and distinct-end track must NOT be marked duplicate", report.duplicateTrackIds.isEmpty())
+    }
+
+    @Test
+    fun crashFallDetector_latePickupAtSecond7CancelsFalseAlarmBeforeCountdown() {
+        val engine = CrashFallDetectionEngine(countdownDurationSec = 30)
+        val g = CrashFallDetectionEngine.GRAVITY_MPS2
+        var t = 1_730_000_000_000L
+
+        // High-G phone drop onto floor
+        val impact = engine.onAccelerometerSample(3.8f * g, 0f, 0f, t, CrashSensitivity.BALANCED)
+        assertEquals(CrashDetectorPhase.IMPACT_VERIFYING_IMMOBILITY, impact.phase)
+
+        // Phone sits completely still on floor for 7 seconds at 20 Hz (140 motionless samples)
+        for (i in 1..140) {
+            t += 50L
+            engine.onAccelerometerSample(0f, 0f, 1.0f * g, t, CrashSensitivity.BALANCED)
+        }
+        assertEquals(CrashDetectorPhase.IMPACT_VERIFYING_IMMOBILITY, engine.currentState(t).phase)
+
+        // User walks over at second 7, picks up phone, and starts moving for 1.5s (10 vigorous samples)
+        for (i in 1..10) {
+            t += 150L
+            engine.onAccelerometerSample(0f, 1.75f * g, 0f, t, CrashSensitivity.BALANCED)
+        }
+        assertEquals(
+            "Late recovery motion inside immobility window MUST cancel false alarm",
+            CrashDetectorPhase.MONITORING,
+            engine.currentState(t).phase
+        )
+    }
+
+    @Test
+    fun tacticalGridSafetyBeaconAndComparison_boundaryEdgeCases() {
+        // Antimeridian Plus Code boundary must not overflow into invalid 'W' digit
+        val nearDateLine = TacticalGridEngine.encodePlusCode(0.0, 179.9999999999999, 11)
+        val decoded = TacticalGridEngine.decodePlusCode(nearDateLine)
+        assertNotNull("Boundary Plus Code $nearDateLine must decode cleanly", decoded)
+
+        // Malformed Plus Code with double '+' must return null
+        assertNull(TacticalGridEngine.decodePlusCode("9G86W4X4+R3+X"))
+
+        // Dead-Man Switch with 500ms left shows 1s (never 0s while not overdue)
+        val dms = SafetyBeaconEngine.evaluateDeadManSwitch(30, deadlineEpochMs = 10_500L, nowMs = 10_000L, alreadyFired = false)
+        assertFalse(dms.isOverdue)
+        assertEquals(1L, dms.remainingSeconds)
+
+        // SOS message with NaN accuracy omits bogus ±0m / ±2147483647m
+        val sos = SafetyBeaconEngine.buildSosDispatchMessage(
+            latitude = 56.95, longitude = 24.10, altitudeM = 10.0,
+            accuracyM = Float.NaN, speedMps = 0f, bearingDeg = 0f,
+            batteryPercent = 50, timestampMs = 1_730_000_000_000L, reasonLabel = "Test"
+        )
+        assertFalse(sos.contains("±"))
+
+        // TrackComparisonEngine handles Infinite/NaN speedMps safely
+        val t0 = 1_730_000_000_000L
+        val badSpeedTrack = (0 until 10).map { i ->
+            TrackPointEntity(
+                trackId = 1,
+                timestampMs = t0 + i * 5_000L,
+                latitude = 56.95 + i * 0.0005,
+                longitude = 24.10,
+                speedMps = if (i == 0) Float.NaN else Float.POSITIVE_INFINITY
+            )
+        }
+        val cmp = TrackComparisonEngine.compareByDistance(badSpeedTrack, badSpeedTrack, "Ref", stationCount = 10)
+        assertTrue(cmp.isValid)
+        assertTrue(cmp.avgSpeedDeltaMps.isFinite())
+        assertTrue(cmp.stations.all { it.speedDeltaMps.isFinite() && it.cumulativeTimeDeltaSec.isFinite() })
+    }
+}

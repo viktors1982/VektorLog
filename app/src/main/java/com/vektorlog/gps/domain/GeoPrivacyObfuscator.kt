@@ -35,9 +35,11 @@ data class ObfuscationResult(
     val privacyZoneRedactedWaypoints: Int,
     val endpointTrimmedPoints: Int,
     val perturbedPoints: Int,
-    val timestampsAnonymized: Boolean
+    val timestampsAnonymized: Boolean,
+    val endpointTrimmedWaypoints: Int = 0
 ) {
     val totalRemovedPoints: Int get() = privacyZoneRedactedPoints + endpointTrimmedPoints
+    val totalRemovedWaypoints: Int get() = privacyZoneRedactedWaypoints + endpointTrimmedWaypoints
 }
 
 /**
@@ -66,12 +68,28 @@ object GeoPrivacyObfuscator {
         var currentPoints = zoneRedacted.points
         var currentWaypoints = zoneRedacted.waypoints
 
-        // Step 2: Endpoint Crop Shield (trim first & last N meters of track)
+        // Step 2: Endpoint Crop Shield (trim first & last N meters of track AND waypoints inside endpoint zones)
         var endpointTrimmed = 0
-        if (options.endpointTrimMeters > 0.0 && currentPoints.size >= 2) {
-            val before = currentPoints.size
+        var endpointTrimmedWpts = 0
+        if (options.endpointTrimMeters > 0.0 && currentPoints.isNotEmpty()) {
+            val origStart = currentPoints.first()
+            val origEnd = currentPoints.last()
+            val beforePts = currentPoints.size
             currentPoints = trimEndpointsByDistance(currentPoints, options.endpointTrimMeters)
-            endpointTrimmed = before - currentPoints.size
+            endpointTrimmed = beforePts - currentPoints.size
+
+            val beforeWpts = currentWaypoints.size
+            currentWaypoints = if (currentPoints.isEmpty()) {
+                // Entire track fell inside start/end crop radius — never leak origin/destination waypoints
+                emptyList()
+            } else {
+                currentWaypoints.filter { wpt ->
+                    val dStart = GeoMath.distanceMeters(origStart.latitude, origStart.longitude, wpt.latitude, wpt.longitude)
+                    val dEnd = GeoMath.distanceMeters(origEnd.latitude, origEnd.longitude, wpt.latitude, wpt.longitude)
+                    dStart >= options.endpointTrimMeters && dEnd >= options.endpointTrimMeters
+                }
+            }
+            endpointTrimmedWpts = beforeWpts - currentWaypoints.size
         }
 
         // Step 3: Planar Laplace Differential Privacy (Geo-Indistinguishability)
@@ -129,7 +147,8 @@ object GeoPrivacyObfuscator {
             privacyZoneRedactedWaypoints = zoneRedacted.redactedWaypointCount,
             endpointTrimmedPoints = endpointTrimmed,
             perturbedPoints = perturbed,
-            timestampsAnonymized = timestampsAnonymized
+            timestampsAnonymized = timestampsAnonymized,
+            endpointTrimmedWaypoints = endpointTrimmedWpts
         )
     }
 
@@ -154,7 +173,8 @@ object GeoPrivacyObfuscator {
         points: List<TrackPointEntity>,
         trimMeters: Double
     ): List<TrackPointEntity> {
-        if (points.size < 2 || trimMeters <= 0.0) return points
+        if (points.isEmpty() || trimMeters <= 0.0) return points
+        if (points.size == 1) return emptyList()
         val cumDist = DoubleArray(points.size)
         for (i in 1 until points.size) {
             cumDist[i] = cumDist[i - 1] + GeoMath.distanceMeters(
@@ -212,16 +232,18 @@ object GeoPrivacyObfuscator {
         var w = l1 - l2 + l2 / l1
         if (!w.isFinite() || w > -1.0) w = -2.0
         for (iter in 0 until 20) {
+            if (abs(w + 1.0) < 1e-12) return -1.0
             val ew = exp(w)
             val wew = w * ew
             val f = wew - x
             val denom = ew * (w + 1.0) - (w + 2.0) * f / (2.0 * w + 2.0)
-            if (abs(denom) < 1e-18) break
+            if (!denom.isFinite() || abs(denom) < 1e-18) break
             val delta = f / denom
+            if (!delta.isFinite()) break
             w -= delta
             if (abs(delta) < 1e-12) break
         }
-        return w.coerceAtMost(-1.0)
+        return if (w.isFinite()) w.coerceAtMost(-1.0) else -1.0
     }
 
     fun offsetLatLonMeters(lat: Double, lon: Double, dxEastMeters: Double, dyNorthMeters: Double): GeoPoint {

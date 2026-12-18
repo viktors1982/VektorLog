@@ -28,6 +28,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
@@ -44,6 +45,7 @@ import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -133,6 +135,7 @@ fun SettingsScreen(
     var pendingVaultJson by remember { mutableStateOf<Pair<String, String>?>(null) } // (content, displayName)
     var vaultImportPass by remember { mutableStateOf("") }
     var vaultImportError by remember { mutableStateOf(false) }
+    var isVaultBusy by remember { mutableStateOf(false) }
 
     var showContactDialog by remember { mutableStateOf(false) }
     var contactNameInput by remember { mutableStateOf("") }
@@ -189,18 +192,29 @@ fun SettingsScreen(
                         ?: defaultTrackFallback
                 }
                 // Detect AES-256-GCM Encrypted Vault archives (.vlvault.json) before streaming standard formats
+                var vaultTooLarge = false
                 val detectedVaultContent = withContext(Dispatchers.IO) {
                     runCatching {
                         context.contentResolver.openInputStream(uri)?.use { stream ->
-                            val headerBuf = ByteArray(256)
+                            val headerBuf = ByteArray(1024)
                             val read = stream.read(headerBuf)
-                            if (read > 0 && EncryptedVaultEngine.isEncryptedVault(String(headerBuf, 0, read))) {
-                                context.contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() }
+                            if (read > 0 && EncryptedVaultEngine.isEncryptedVault(String(headerBuf, 0, read, Charsets.UTF_8))) {
+                                val bounded = context.contentResolver.openInputStream(uri)?.use { vaultStream ->
+                                    EncryptedVaultEngine.readBoundedVaultText(vaultStream)
+                                }
+                                if (bounded == null) {
+                                    vaultTooLarge = true
+                                }
+                                bounded
                             } else {
                                 null
                             }
                         }
                     }.getOrNull()
+                }
+                if (vaultTooLarge) {
+                    snackbarHostState.showSnackbar(context.getString(R.string.settings_import_failed))
+                    return@launch
                 }
                 if (detectedVaultContent != null) {
                     pendingVaultJson = detectedVaultContent to displayName
@@ -1070,6 +1084,7 @@ fun SettingsScreen(
                         },
                         label = { Text(stringResource(R.string.settings_pin_new_hint)) },
                         visualTransformation = PasswordVisualTransformation(),
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth()
                     )
@@ -1083,6 +1098,7 @@ fun SettingsScreen(
                         },
                         label = { Text(stringResource(R.string.settings_pin_confirm_hint)) },
                         visualTransformation = PasswordVisualTransformation(),
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
                         singleLine = true,
                         isError = pinError,
                         modifier = Modifier.fillMaxWidth()
@@ -1168,28 +1184,39 @@ fun SettingsScreen(
                 }
             },
             confirmButton = {
-                TextButton(onClick = {
-                    if (vaultExportPass.length < 6 || vaultExportPass != vaultExportConfirm) {
-                        vaultExportError = true
-                        return@TextButton
-                    }
-                    val chars = vaultExportPass.toCharArray()
-                    showExportVaultDialog = false
-                    scope.launch {
-                        val payload = withContext(Dispatchers.IO) { trackingRepo.exportEncryptedVault(chars) }
-                        chars.fill('\u0000')
-                        val dir = File(context.cacheDir, "exports").apply { mkdirs() }
-                        val outFile = File(dir, payload.fileName)
-                        withContext(Dispatchers.IO) { outFile.writeText(payload.content) }
-                        val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", outFile)
-                        val intent = Intent(Intent.ACTION_SEND).apply {
-                            type = payload.mimeType
-                            putExtra(Intent.EXTRA_STREAM, uri)
-                            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                TextButton(
+                    enabled = !isVaultBusy,
+                    onClick = {
+                        if (isVaultBusy) return@TextButton
+                        if (vaultExportPass.length < 6 || vaultExportPass != vaultExportConfirm) {
+                            vaultExportError = true
+                            return@TextButton
                         }
-                        context.startActivity(Intent.createChooser(intent, payload.fileName))
+                        val chars = vaultExportPass.toCharArray()
+                        vaultExportPass = ""
+                        vaultExportConfirm = ""
+                        showExportVaultDialog = false
+                        isVaultBusy = true
+                        scope.launch {
+                            try {
+                                val payload = withContext(Dispatchers.IO) { trackingRepo.exportEncryptedVault(chars) }
+                                val dir = File(context.cacheDir, "exports").apply { mkdirs() }
+                                val outFile = File(dir, payload.fileName)
+                                withContext(Dispatchers.IO) { outFile.writeText(payload.content) }
+                                val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", outFile)
+                                val intent = Intent(Intent.ACTION_SEND).apply {
+                                    type = payload.mimeType
+                                    putExtra(Intent.EXTRA_STREAM, uri)
+                                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                                }
+                                context.startActivity(Intent.createChooser(intent, payload.fileName))
+                            } finally {
+                                chars.fill('\u0000')
+                                isVaultBusy = false
+                            }
+                        }
                     }
-                }) {
+                ) {
                     Text(stringResource(R.string.vault_encrypt_export_btn))
                 }
             },
@@ -1227,41 +1254,61 @@ fun SettingsScreen(
                 }
             },
             confirmButton = {
-                TextButton(onClick = {
-                    if (vaultImportPass.isEmpty()) {
-                        vaultImportError = true
-                        return@TextButton
-                    }
-                    val chars = vaultImportPass.toCharArray()
-                    scope.launch {
-                        val (decResult, impResult) = withContext(Dispatchers.IO) {
-                            trackingRepo.importEncryptedVault(vaultRaw, chars, fileName)
-                        }
-                        chars.fill('\u0000')
-                        if (decResult is VaultDecryptResult.Success && impResult != null) {
-                            pendingVaultJson = null
-                            val ptsTotal = impResult.tracks.sumOf { it.points.size }
-                            snackbarHostState.showSnackbar(
-                                context.resources.getQuantityString(
-                                    R.plurals.settings_import_success_fmt,
-                                    impResult.tracks.size,
-                                    impResult.tracks.size,
-                                    ptsTotal,
-                                    impResult.waypoints.size,
-                                    impResult.places.size,
-                                    "AES-256-GCM VAULT"
-                                )
-                            )
-                        } else {
+                TextButton(
+                    enabled = !isVaultBusy,
+                    onClick = {
+                        if (isVaultBusy) return@TextButton
+                        if (vaultImportPass.isEmpty()) {
                             vaultImportError = true
+                            return@TextButton
+                        }
+                        val chars = vaultImportPass.toCharArray()
+                        isVaultBusy = true
+                        scope.launch {
+                            try {
+                                val (decResult, impResult) = withContext(Dispatchers.IO) {
+                                    trackingRepo.importEncryptedVault(vaultRaw, chars, fileName)
+                                }
+                                if (decResult is VaultDecryptResult.Success && impResult != null) {
+                                    vaultImportPass = ""
+                                    pendingVaultJson = null
+                                    val ptsTotal = impResult.tracks.sumOf { it.points.size }
+                                    snackbarHostState.showSnackbar(
+                                        context.resources.getQuantityString(
+                                            R.plurals.settings_import_success_fmt,
+                                            impResult.tracks.size,
+                                            impResult.tracks.size,
+                                            ptsTotal,
+                                            impResult.waypoints.size,
+                                            impResult.places.size,
+                                            "AES-256-GCM VAULT"
+                                        )
+                                    )
+                                } else {
+                                    vaultImportError = true
+                                }
+                            } finally {
+                                chars.fill('\u0000')
+                                isVaultBusy = false
+                            }
                         }
                     }
-                }) {
-                    Text(stringResource(R.string.vault_decrypt_import_btn))
+                ) {
+                    if (isVaultBusy) {
+                        CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                    } else {
+                        Text(stringResource(R.string.vault_decrypt_import_btn))
+                    }
                 }
             },
             dismissButton = {
-                TextButton(onClick = { pendingVaultJson = null }) {
+                TextButton(
+                    enabled = !isVaultBusy,
+                    onClick = {
+                        vaultImportPass = ""
+                        pendingVaultJson = null
+                    }
+                ) {
                     Text(stringResource(R.string.action_cancel))
                 }
             }

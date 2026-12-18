@@ -61,8 +61,9 @@ object RouteGeometryEngine {
             if (d < 2.0 || d > 5_000.0) continue
             pathLen += d
             val brg = GeoMath.bearingDegrees(a.latitude, a.longitude, b.latitude, b.longitude)
+            if (!brg.isFinite()) continue
             segBearings.add(Triple(i, d, brg))
-            val sector = (((brg + 22.5f) / 45f).toInt()) % 8
+            val sector = ((((brg + 22.5f) / 45f).toInt() % 8) + 8) % 8
             sectorDist[sector] += d
         }
 
@@ -75,7 +76,8 @@ object RouteGeometryEngine {
             sorted.last().longitude
         )
         val straightness = (crowFlies / pathLen).toFloat().coerceIn(0f, 1f)
-        val tortuosity = if (crowFlies >= 10.0) (pathLen / crowFlies).toFloat().coerceIn(1f, 50f) else 1f
+        // Closed loops (crowFlies < 10m) have high tortuosity (capped at 50x), never 1.0x straight
+        val tortuosity = (pathLen / crowFlies.coerceAtLeast(10.0)).toFloat().coerceIn(1f, 50f)
 
         // Cumulative heading turn & switchback/hairpin detection
         var totalTurnDeg = 0.0
@@ -179,17 +181,22 @@ object RouteGeometryEngine {
     }
 
     private fun dividerMeasureLength(points: List<TrackPointEntity>, stepMeters: Double): Double {
-        var anchor = points.first()
+        var anchorLat = points.first().latitude
+        var anchorLon = points.first().longitude
         var steps = 0
         for (i in 1 until points.size) {
             val p = points[i]
-            val d = GeoMath.distanceMeters(anchor.latitude, anchor.longitude, p.latitude, p.longitude)
+            var d = GeoMath.distanceMeters(anchorLat, anchorLon, p.latitude, p.longitude)
             if (d >= stepMeters) {
-                steps++
-                anchor = p
+                val segSteps = kotlin.math.floor(d / stepMeters).toInt().coerceAtLeast(1)
+                steps += segSteps
+                // Advance anchor along the segment to exact multiple of stepMeters for sparse segments
+                val frac = (segSteps * stepMeters / d).coerceIn(0.0, 1.0)
+                anchorLat += (p.latitude - anchorLat) * frac
+                anchorLon += (p.longitude - anchorLon) * frac
             }
         }
-        val rem = GeoMath.distanceMeters(anchor.latitude, anchor.longitude, points.last().latitude, points.last().longitude)
+        val rem = GeoMath.distanceMeters(anchorLat, anchorLon, points.last().latitude, points.last().longitude)
         return steps * stepMeters + rem
     }
 

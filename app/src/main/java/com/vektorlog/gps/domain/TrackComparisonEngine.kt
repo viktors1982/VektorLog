@@ -138,9 +138,11 @@ object TrackComparisonEngine {
                 )
                 accDist += seg
                 val dt = (times[i] - times[i - 1]).coerceAtLeast(0.2)
-                speeds[i] = if (sorted[i].speedMps > 0.05f) sorted[i].speedMps.toDouble() else (seg / dt).coerceAtMost(80.0)
+                val rawSpd = sorted[i].speedMps
+                speeds[i] = if (rawSpd.isFinite() && rawSpd > 0.05f) rawSpd.toDouble() else (seg / dt).coerceAtMost(80.0)
             } else {
-                speeds[0] = sorted[0].speedMps.toDouble().coerceAtLeast(0.0)
+                val rawSpd0 = sorted[0].speedMps
+                speeds[0] = if (rawSpd0.isFinite() && rawSpd0 > 0f) rawSpd0.toDouble() else 0.0
             }
             dists[i] = accDist
         }

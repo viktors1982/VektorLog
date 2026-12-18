@@ -37,8 +37,8 @@ object TrackExporter {
     ): ExportPayload {
         val effOpts = privacyOptions ?: PrivacyExportOptions(redactPrivacyZones = redactPrivacyZones)
         val obf = GeoPrivacyObfuscator.obfuscate(points, waypoints, places, effOpts)
-        val redacted = RedactionResult(obf.points, obf.waypoints, obf.totalRemovedPoints, obf.privacyZoneRedactedWaypoints)
-        val metaTimeMs = if (obf.timestampsAnonymized) GeoPrivacyObfuscator.ANONYMIZED_EPOCH_MS else track.startedAtMs
+        val redacted = RedactionResult(obf.points, obf.waypoints, obf.totalRemovedPoints, obf.totalRemovedWaypoints)
+        val metaTimeMs = if (effOpts.stripTimestamps) GeoPrivacyObfuscator.ANONYMIZED_EPOCH_MS else track.startedAtMs
         val sb = StringBuilder(redacted.points.size * 140 + 512)
         sb.appendLine("""<?xml version="1.0" encoding="UTF-8"?>""")
         sb.appendLine(
@@ -116,7 +116,7 @@ object TrackExporter {
     ): ExportPayload {
         val effOpts = privacyOptions ?: PrivacyExportOptions(redactPrivacyZones = redactPrivacyZones)
         val obf = GeoPrivacyObfuscator.obfuscate(points, waypoints, places, effOpts)
-        val redacted = RedactionResult(obf.points, obf.waypoints, obf.totalRemovedPoints, obf.privacyZoneRedactedWaypoints)
+        val redacted = RedactionResult(obf.points, obf.waypoints, obf.totalRemovedPoints, obf.totalRemovedWaypoints)
         val sb = StringBuilder(redacted.points.size * 40 + 1024)
         sb.appendLine("""<?xml version="1.0" encoding="UTF-8"?>""")
         sb.appendLine("""<kml xmlns="http://www.opengis.net/kml/2.2">""")
@@ -178,8 +178,20 @@ object TrackExporter {
     ): ExportPayload {
         val effOpts = privacyOptions ?: PrivacyExportOptions(redactPrivacyZones = redactPrivacyZones)
         val obf = GeoPrivacyObfuscator.obfuscate(points, waypoints, places, effOpts)
-        val redacted = RedactionResult(obf.points, obf.waypoints, obf.totalRemovedPoints, obf.privacyZoneRedactedWaypoints)
-        val metaTimeMs = if (obf.timestampsAnonymized) GeoPrivacyObfuscator.ANONYMIZED_EPOCH_MS else track.startedAtMs
+        val redacted = RedactionResult(obf.points, obf.waypoints, obf.totalRemovedPoints, obf.totalRemovedWaypoints)
+        val metaTimeMs = if (effOpts.stripTimestamps) GeoPrivacyObfuscator.ANONYMIZED_EPOCH_MS else track.startedAtMs
+        val exportedDistanceM = if (obf.totalRemovedPoints > 0) {
+            var sum = 0.0
+            for (i in 1 until redacted.points.size) {
+                sum += GeoMath.distanceMeters(
+                    redacted.points[i - 1].latitude, redacted.points[i - 1].longitude,
+                    redacted.points[i].latitude, redacted.points[i].longitude
+                )
+            }
+            sum
+        } else {
+            track.distanceMeters
+        }
         val features = JSONArray()
 
         val coords = JSONArray()
@@ -203,7 +215,7 @@ object TrackExporter {
                     .put("name", track.name)
                     .put("notes", track.notes)
                     .put("transportMode", track.transportMode.name)
-                    .put("distanceMeters", track.distanceMeters)
+                    .put("distanceMeters", exportedDistanceM)
                     .put("startedAt", formatIso(metaTimeMs))
                     .put("timestampsMs", times)
                     .put("speedsMps", speeds)
@@ -334,7 +346,10 @@ object TrackExporter {
             1.0
         }
         val bio = BiomechanicsAnalyticsEngine.analyze(pts, track.transportMode)
-        val startIso = formatIso(pts.firstOrNull()?.timestampMs ?: track.startedAtMs)
+        val startIso = formatIso(
+            if (effOpts.stripTimestamps) GeoPrivacyObfuscator.ANONYMIZED_EPOCH_MS
+            else (pts.firstOrNull()?.timestampMs ?: track.startedAtMs)
+        )
 
         val sb = StringBuilder(pts.size * 160 + 768)
         sb.appendLine("""<?xml version="1.0" encoding="UTF-8"?>""")
@@ -439,10 +454,14 @@ object TrackExporter {
         track: TrackEntity,
         points: List<TrackPointEntity>,
         places: List<SavedPlaceEntity> = emptyList(),
-        redactPrivacyZones: Boolean = true
+        redactPrivacyZones: Boolean = true,
+        privacyOptions: PrivacyExportOptions? = null
     ): ExportPayload {
-        val redacted = PrivacyZoneRedactor.redact(points, emptyList(), places, redactPrivacyZones)
+        val effOpts = privacyOptions ?: PrivacyExportOptions(redactPrivacyZones = redactPrivacyZones)
+        val obf = GeoPrivacyObfuscator.obfuscate(points, emptyList(), places, effOpts)
+        val redacted = RedactionResult(obf.points, emptyList(), obf.totalRemovedPoints, 0)
         val pts = redacted.points
+        val metaTimeMs = if (effOpts.stripTimestamps) GeoPrivacyObfuscator.ANONYMIZED_EPOCH_MS else track.startedAtMs
         val basic = TrackAnalyticsEngine.analyzeTrack(track, pts)
         val bio = BiomechanicsAnalyticsEngine.analyze(pts, track.transportMode)
         val climbs = ClimbDetectionEngine.detectClimbs(pts)
@@ -463,7 +482,7 @@ object TrackExporter {
         val sb = StringBuilder(2048)
         sb.appendLine("# VektorLog Super-Analytics Report: ${track.name}")
         sb.appendLine()
-        sb.appendLine("- **Date (UTC)**: ${formatIso(track.startedAtMs)}")
+        sb.appendLine("- **Date (UTC)**: ${formatIso(metaTimeMs)}")
         sb.appendLine("- **Transport Mode**: ${track.transportMode.name}")
         sb.appendLine(String.format(Locale.US, "- **Distance**: %.2f km (Flat-Equivalent: %.2f km)", basic.distanceMeters / 1000.0, bio.flatEquivalentDistanceM / 1000.0))
         sb.appendLine("- **Duration**: Total ${basic.totalDurationMs / 1000}s | Moving ${basic.movingDurationMs / 1000}s")

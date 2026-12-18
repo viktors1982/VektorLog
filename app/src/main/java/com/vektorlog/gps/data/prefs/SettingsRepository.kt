@@ -69,6 +69,8 @@ data class VektorLogSettings(
     val appLockEnabled: Boolean = false,
     val appLockPinHash: String = "",
     val appLockTimeoutSec: Int = 60,
+    val appLockFailedAttempts: Int = 0,
+    val appLockLockedUntilMs: Long = 0L,
     val exportEndpointTrimMeters: Float = 0f,
     val exportGeoIndistinguishabilityMeters: Float = 0f,
     val exportStripTimestamps: Boolean = false,
@@ -147,6 +149,8 @@ class SettingsRepository(private val context: Context) {
         val APP_LOCK_ENABLED = booleanPreferencesKey("app_lock_enabled")
         val APP_LOCK_PIN_HASH = stringPreferencesKey("app_lock_pin_hash")
         val APP_LOCK_TIMEOUT_SEC = intPreferencesKey("app_lock_timeout_sec")
+        val APP_LOCK_FAILED_ATTEMPTS = intPreferencesKey("app_lock_failed_attempts")
+        val APP_LOCK_LOCKED_UNTIL_MS = longPreferencesKey("app_lock_locked_until_ms")
         val EXPORT_ENDPOINT_TRIM_M = floatPreferencesKey("export_endpoint_trim_m")
         val EXPORT_GEO_INDIST_M = floatPreferencesKey("export_geo_indist_m")
         val EXPORT_STRIP_TIMESTAMPS = booleanPreferencesKey("export_strip_timestamps")
@@ -208,6 +212,8 @@ class SettingsRepository(private val context: Context) {
             appLockEnabled = prefs[Keys.APP_LOCK_ENABLED] ?: false,
             appLockPinHash = prefs[Keys.APP_LOCK_PIN_HASH] ?: "",
             appLockTimeoutSec = prefs[Keys.APP_LOCK_TIMEOUT_SEC] ?: 60,
+            appLockFailedAttempts = prefs[Keys.APP_LOCK_FAILED_ATTEMPTS] ?: 0,
+            appLockLockedUntilMs = prefs[Keys.APP_LOCK_LOCKED_UNTIL_MS] ?: 0L,
             exportEndpointTrimMeters = prefs[Keys.EXPORT_ENDPOINT_TRIM_M] ?: 0f,
             exportGeoIndistinguishabilityMeters = prefs[Keys.EXPORT_GEO_INDIST_M] ?: 0f,
             exportStripTimestamps = prefs[Keys.EXPORT_STRIP_TIMESTAMPS] ?: false,
@@ -233,6 +239,15 @@ class SettingsRepository(private val context: Context) {
     fun getCachedAppLockEnabled(): Boolean =
         syncPrefs.getBoolean("app_lock_enabled", false) &&
             !syncPrefs.getString("app_lock_pin_hash", "").isNullOrBlank()
+
+    fun getCachedAppLockPinHash(): String =
+        syncPrefs.getString("app_lock_pin_hash", "") ?: ""
+
+    fun getCachedAppLockFailedAttempts(): Int =
+        syncPrefs.getInt("app_lock_failed_attempts", 0).coerceAtLeast(0)
+
+    fun getCachedAppLockLockedUntilMs(): Long =
+        syncPrefs.getLong("app_lock_locked_until_ms", 0L).coerceAtLeast(0L)
 
     fun getCachedScreenSecurityEnabled(): Boolean =
         syncPrefs.getBoolean("screen_security", false)
@@ -409,11 +424,34 @@ class SettingsRepository(private val context: Context) {
         syncPrefs.edit()
             .putBoolean("app_lock_enabled", effectiveEnabled)
             .putString("app_lock_pin_hash", currentHash)
+            .apply {
+                if (pinHash != null) {
+                    putInt("app_lock_failed_attempts", 0)
+                    putLong("app_lock_locked_until_ms", 0L)
+                }
+            }
             .apply()
         context.vektorDataStore.edit {
             it[Keys.APP_LOCK_ENABLED] = effectiveEnabled
-            if (pinHash != null) it[Keys.APP_LOCK_PIN_HASH] = pinHash
+            if (pinHash != null) {
+                it[Keys.APP_LOCK_PIN_HASH] = pinHash
+                it[Keys.APP_LOCK_FAILED_ATTEMPTS] = 0
+                it[Keys.APP_LOCK_LOCKED_UNTIL_MS] = 0L
+            }
             if (timeoutSec != null) it[Keys.APP_LOCK_TIMEOUT_SEC] = timeoutSec.coerceIn(0, 1800)
+        }
+    }
+
+    suspend fun updateAppLockAttemptState(failedAttempts: Int, lockedUntilEpochMs: Long) {
+        val safeFails = failedAttempts.coerceAtLeast(0)
+        val safeUntil = lockedUntilEpochMs.coerceAtLeast(0L)
+        syncPrefs.edit()
+            .putInt("app_lock_failed_attempts", safeFails)
+            .putLong("app_lock_locked_until_ms", safeUntil)
+            .apply()
+        context.vektorDataStore.edit {
+            it[Keys.APP_LOCK_FAILED_ATTEMPTS] = safeFails
+            it[Keys.APP_LOCK_LOCKED_UNTIL_MS] = safeUntil
         }
     }
 

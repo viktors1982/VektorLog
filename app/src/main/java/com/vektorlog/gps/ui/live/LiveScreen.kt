@@ -5,6 +5,7 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
+import android.net.Uri
 import android.os.Build
 import androidx.core.net.toUri
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -30,6 +31,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Explore
 import androidx.compose.material.icons.filled.FlashlightOn
@@ -1314,22 +1316,28 @@ fun LiveScreen(
         val lat = if (telemetry.hasFix) telemetry.latitude else lastKnown?.latitude ?: Double.NaN
         val lon = if (telemetry.hasFix) telemetry.longitude else lastKnown?.longitude ?: Double.NaN
         val alt = if (telemetry.hasFix) telemetry.altitudeM else lastKnown?.altitude ?: 0.0
+        val effAcc = if (telemetry.hasFix) telemetry.accuracyM else (lastKnown?.accuracy ?: 0f)
+        val effTs = when {
+            telemetry.hasFix && telemetry.timestampMs > 0L -> telemetry.timestampMs
+            lastKnown != null && lastKnown.time > 0L -> lastKnown.time
+            else -> System.currentTimeMillis()
+        }
         val reason = when {
             crashAlert.phase == CrashDetectorPhase.ALERT_COUNTDOWN || crashAlert.phase == CrashDetectorPhase.SOS_TRIGGERED ->
                 "Impact/Fall Alert (${String.format(Locale.US, "%.1fG", crashAlert.peakImpactG)})"
             deadManState.isOverdue -> "Dead-Man Switch Overdue"
             else -> "Manual Emergency SOS"
         }
-        val sosMessage = remember(lat, lon, alt, telemetry.batteryPercent, reason, settings.emergencyContactName) {
+        val sosMessage = remember(lat, lon, alt, effAcc, effTs, telemetry.batteryPercent, reason, settings.emergencyContactName) {
             SafetyBeaconEngine.buildSosDispatchMessage(
                 latitude = lat,
                 longitude = lon,
                 altitudeM = alt,
-                accuracyM = telemetry.accuracyM,
+                accuracyM = effAcc,
                 speedMps = telemetry.speedMps,
                 bearingDeg = telemetry.bearingDeg,
                 batteryPercent = telemetry.batteryPercent,
-                timestampMs = if (telemetry.timestampMs > 0L) telemetry.timestampMs else System.currentTimeMillis(),
+                timestampMs = effTs,
                 reasonLabel = reason,
                 contactName = settings.emergencyContactName
             )
@@ -1341,18 +1349,31 @@ fun LiveScreen(
             onDismissRequest = { showSosDialog = false },
             title = { Text(stringResource(R.string.live_sos_dialog_title), color = VektorColors.Coral, fontWeight = FontWeight.Bold) },
             text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Column(
+                    modifier = Modifier.verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
                     Text(stringResource(R.string.live_sos_mgrs_fmt, mgrsStr), fontSize = 12.sp, fontWeight = FontWeight.Bold, color = VektorColors.Cyan)
                     Text(stringResource(R.string.live_sos_plus_fmt, plusStr), fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = VektorColors.Emerald)
                     Text(sosMessage, fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         Button(
                             onClick = {
-                                val smsUri = "smsto:${settings.emergencyContactPhone.trim()}".toUri()
+                                val sanitizedPhone = Uri.encode(settings.emergencyContactPhone.trim(), "+")
+                                val smsUri = "smsto:$sanitizedPhone".toUri()
                                 val smsIntent = Intent(Intent.ACTION_SENDTO, smsUri).apply {
                                     putExtra("sms_body", sosMessage)
                                 }
-                                runCatching { context.startActivity(smsIntent) }
+                                runCatching { context.startActivity(smsIntent) }.onFailure {
+                                    // Fallback to generic share sheet on Wi-Fi-only devices without an SMS app
+                                    val fallback = Intent(Intent.ACTION_SEND).apply {
+                                        type = "text/plain"
+                                        putExtra(Intent.EXTRA_TEXT, sosMessage)
+                                    }
+                                    runCatching {
+                                        context.startActivity(Intent.createChooser(fallback, context.getString(R.string.live_sos_dialog_title)))
+                                    }
+                                }
                             },
                             colors = ButtonDefaults.buttonColors(containerColor = VektorColors.Coral),
                             modifier = Modifier.weight(1f)

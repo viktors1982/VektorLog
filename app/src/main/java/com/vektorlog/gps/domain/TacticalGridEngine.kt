@@ -180,8 +180,10 @@ object TacticalGridEngine {
         // Shift to positive space [0, 180] x [0, 360] and work in integer scaled grid units
         val gridResLat = 8000.0 * 3125.0 // 20^3 * 5^5 = 25,000,000 units per degree
         val gridResLon = 8000.0 * 1024.0 // 20^3 * 4^5 = 8,192,000 units per degree
-        var latVal = floor((lat + 90.0) * gridResLat + 1e-6).toLong().coerceAtLeast(0L)
-        var lonVal = floor((lon + 180.0) * gridResLon + 1e-6).toLong().coerceAtLeast(0L)
+        val maxLatVal = 180L * 25_000_000L - 1L
+        val maxLonVal = 360L * 8_192_000L - 1L
+        var latVal = floor((lat + 90.0) * gridResLat + 1e-6).toLong().coerceIn(0L, maxLatVal)
+        var lonVal = floor((lon + 180.0) * gridResLon + 1e-6).toLong().coerceIn(0L, maxLonVal)
 
         val chars = CharArray(len + 1) // includes '+'
         // Grid refinement digits (positions 10..14 -> indices 11..15 in chars with '+')
@@ -217,6 +219,7 @@ object TacticalGridEngine {
      */
     fun decodePlusCode(rawCode: String): GeoPoint? {
         val cleaned = rawCode.trim().uppercase(Locale.US)
+        if (cleaned.count { it == OLC_SEPARATOR } != 1) return null
         val plusIdx = cleaned.indexOf(OLC_SEPARATOR)
         if (plusIdx != OLC_SEPARATOR_POS) return null
         val code = cleaned.replace("+", "")

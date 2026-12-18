@@ -4,6 +4,7 @@ import android.content.Context
 import android.content.Intent
 import android.graphics.Color
 import android.os.Bundle
+import android.os.SystemClock
 import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
@@ -29,12 +30,26 @@ import kotlinx.coroutines.launch
 
 class MainActivity : ComponentActivity() {
 
+    private companion object {
+        const val KEY_VAULT_LOCKED = "vektorlog_vault_locked"
+        const val KEY_PROCESS_TOKEN = "vektorlog_process_token"
+        const val KEY_BACKGROUNDED_ELAPSED_MS = "vektorlog_backgrounded_elapsed_ms"
+    }
+
     private val pendingShortcutAction = MutableStateFlow<ShortcutAction?>(null)
     private val isVaultLocked = MutableStateFlow(false)
-    private var backgroundedAtMs: Long = 0L
+    private var backgroundedElapsedMs: Long = 0L
 
     override fun attachBaseContext(newBase: Context) {
         super.attachBaseContext(AppLocaleManager.wrapContext(newBase))
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        val container = (application as VektorLogApp).container
+        outState.putBoolean(KEY_VAULT_LOCKED, isVaultLocked.value)
+        outState.putString(KEY_PROCESS_TOKEN, container.processSessionToken)
+        outState.putLong(KEY_BACKGROUNDED_ELAPSED_MS, backgroundedElapsedMs)
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -67,9 +82,24 @@ class MainActivity : ComponentActivity() {
 
         val initialThemeMode = container.settingsRepository.getCachedThemeMode()
         val initialScreenSecure = container.settingsRepository.getCachedScreenSecurityEnabled()
-        if (savedInstanceState == null && container.settingsRepository.getCachedAppLockEnabled()) {
-            isVaultLocked.value = true
-        }
+        val initialAppLockEnabled = container.settingsRepository.getCachedAppLockEnabled()
+        val initialPinHash = container.settingsRepository.getCachedAppLockPinHash()
+        val initialFailedAttempts = container.settingsRepository.getCachedAppLockFailedAttempts()
+        val initialLockedUntilMs = container.settingsRepository.getCachedAppLockLockedUntilMs()
+
+        isVaultLocked.value = AppSecurityLockEngine.resolveInitialLockState(
+            appLockEnabled = initialAppLockEnabled,
+            hasSavedInstanceState = savedInstanceState != null,
+            savedLockState = if (savedInstanceState?.containsKey(KEY_VAULT_LOCKED) == true) {
+                savedInstanceState.getBoolean(KEY_VAULT_LOCKED, true)
+            } else {
+                null
+            },
+            savedProcessToken = savedInstanceState?.getString(KEY_PROCESS_TOKEN),
+            currentProcessToken = container.processSessionToken
+        )
+        backgroundedElapsedMs = savedInstanceState?.getLong(KEY_BACKGROUNDED_ELAPSED_MS, 0L) ?: 0L
+
         if (initialScreenSecure) {
             window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
         }
@@ -78,7 +108,11 @@ class MainActivity : ComponentActivity() {
             val settings by container.settingsRepository.settingsFlow.collectAsStateWithLifecycle(
                 initialValue = VektorLogSettings(
                     themeMode = initialThemeMode,
-                    screenSecurityEnabled = initialScreenSecure
+                    screenSecurityEnabled = initialScreenSecure,
+                    appLockEnabled = initialAppLockEnabled,
+                    appLockPinHash = initialPinHash,
+                    appLockFailedAttempts = initialFailedAttempts,
+                    appLockLockedUntilMs = initialLockedUntilMs
                 )
             )
             val shortcutAction by pendingShortcutAction.collectAsStateWithLifecycle()
@@ -113,9 +147,16 @@ class MainActivity : ComponentActivity() {
                 if (vaultLocked && settings.appLockEnabled && settings.appLockPinHash.isNotBlank()) {
                     AppLockGateOverlay(
                         storedPinHash = settings.appLockPinHash,
+                        persistedFailedAttempts = settings.appLockFailedAttempts,
+                        persistedLockedUntilMs = settings.appLockLockedUntilMs,
+                        onAttemptStateChanged = { fails, lockUntil ->
+                            lifecycleScope.launch {
+                                container.settingsRepository.updateAppLockAttemptState(fails, lockUntil)
+                            }
+                        },
                         onUnlocked = {
                             isVaultLocked.value = false
-                            backgroundedAtMs = 0L
+                            backgroundedElapsedMs = 0L
                         }
                     )
                 } else {
@@ -136,7 +177,9 @@ class MainActivity : ComponentActivity() {
 
     override fun onStop() {
         super.onStop()
-        backgroundedAtMs = System.currentTimeMillis()
+        if (!isChangingConfigurations) {
+            backgroundedElapsedMs = SystemClock.elapsedRealtime()
+        }
     }
 
     override fun onStart() {
@@ -144,15 +187,18 @@ class MainActivity : ComponentActivity() {
         val container = (application as VektorLogApp).container
         lifecycleScope.launch {
             val settings = container.settingsRepository.getCurrentSettings()
-            if (backgroundedAtMs > 0L && AppSecurityLockEngine.shouldRelockAfterBackground(
-                    appLockEnabled = settings.appLockEnabled,
-                    hasConfiguredPin = settings.appLockPinHash.isNotBlank(),
-                    backgroundedAtMs = backgroundedAtMs,
-                    resumedAtMs = System.currentTimeMillis(),
-                    timeoutSeconds = settings.appLockTimeoutSec
-                )
-            ) {
-                isVaultLocked.value = true
+            if (backgroundedElapsedMs > 0L) {
+                if (AppSecurityLockEngine.shouldRelockAfterBackground(
+                        appLockEnabled = settings.appLockEnabled,
+                        hasConfiguredPin = settings.appLockPinHash.isNotBlank(),
+                        backgroundedAtMs = backgroundedElapsedMs,
+                        resumedAtMs = SystemClock.elapsedRealtime(),
+                        timeoutSeconds = settings.appLockTimeoutSec
+                    )
+                ) {
+                    isVaultLocked.value = true
+                }
+                backgroundedElapsedMs = 0L
             }
             val hasLoc = LocationTrackerService.hasLocationPermission(this@MainActivity)
             if (settings.autoResumeAfterBoot &&

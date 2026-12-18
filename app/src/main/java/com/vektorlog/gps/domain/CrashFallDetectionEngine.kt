@@ -47,6 +47,7 @@ class CrashFallDetectionEngine(
         const val GRAVITY_MPS2 = 9.80665f
         private const val FREE_FALL_WINDOW_MS = 1_500L
         private const val RECOVERY_MOTION_THRESHOLD_G = 0.48f // |SVM - 1.0g| sustained recovery cancels false positive
+        private const val RECENT_RECOVERY_WINDOW_MS = 2_000L
     }
 
     private var phase: CrashDetectorPhase = CrashDetectorPhase.MONITORING
@@ -57,6 +58,7 @@ class CrashFallDetectionEngine(
     private var alertStartMs: Long = 0L
     private var motionSamplesAfterImpact: Int = 0
     private var totalSamplesAfterImpact: Int = 0
+    private val recentPostSettleSamples = ArrayDeque<Pair<Long, Boolean>>()
 
     @Synchronized
     fun reset() {
@@ -68,6 +70,7 @@ class CrashFallDetectionEngine(
         alertStartMs = 0L
         motionSamplesAfterImpact = 0
         totalSamplesAfterImpact = 0
+        recentPostSettleSamples.clear()
     }
 
     @Synchronized
@@ -79,12 +82,9 @@ class CrashFallDetectionEngine(
     @Synchronized
     fun triggerManualSos(nowMs: Long): CrashAlertState {
         phase = CrashDetectorPhase.SOS_TRIGGERED
-        detectedAtOrDefault(nowMs)
+        impactTimestampMs = nowMs
+        alertStartMs = 0L
         return currentState(nowMs)
-    }
-
-    private fun detectedAtOrDefault(nowMs: Long) {
-        if (impactTimestampMs <= 0L) impactTimestampMs = nowMs
     }
 
     /**
@@ -122,6 +122,7 @@ class CrashFallDetectionEngine(
                     hadFreeFall = recentlyFreeFell
                     motionSamplesAfterImpact = 0
                     totalSamplesAfterImpact = 0
+                    recentPostSettleSamples.clear()
                 }
             }
 
@@ -132,13 +133,23 @@ class CrashFallDetectionEngine(
                 if (elapsedSinceImpact > 1_500L) {
                     totalSamplesAfterImpact++
                     val devFrom1G = abs(svmG - 1.0f)
-                    if (devFrom1G >= RECOVERY_MOTION_THRESHOLD_G) {
+                    val isVigorous = devFrom1G >= RECOVERY_MOTION_THRESHOLD_G
+                    if (isVigorous) {
                         motionSamplesAfterImpact++
                     }
-                    // If user is actively moving/picking up phone (>=30% vigorous samples after >=3 post-settle samples), cancel false alarm
-                    if (totalSamplesAfterImpact >= 3 &&
+                    recentPostSettleSamples.addLast(timestampMs to isVigorous)
+                    val cutoffMs = timestampMs - RECENT_RECOVERY_WINDOW_MS
+                    while (recentPostSettleSamples.size > 3 && recentPostSettleSamples.first().first < cutoffMs) {
+                        recentPostSettleSamples.removeFirst()
+                    }
+                    val recentVigorous = recentPostSettleSamples.count { it.second }
+                    val cumulativeCancel = totalSamplesAfterImpact >= 3 &&
                         motionSamplesAfterImpact.toFloat() / totalSamplesAfterImpact.toFloat() >= 0.30f
-                    ) {
+                    val recentCancel = recentPostSettleSamples.size >= 3 &&
+                        recentVigorous >= 3 &&
+                        recentVigorous.toFloat() / recentPostSettleSamples.size.toFloat() >= 0.30f
+                    // Cancel false alarm if user resumes moving either immediately OR late inside the stillness window
+                    if (cumulativeCancel || recentCancel) {
                         reset()
                         return currentState(timestampMs)
                     }

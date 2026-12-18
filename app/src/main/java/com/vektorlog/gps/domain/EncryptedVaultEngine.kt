@@ -3,6 +3,7 @@ package com.vektorlog.gps.domain
 import org.json.JSONObject
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
+import java.io.InputStream
 import java.nio.charset.StandardCharsets
 import java.security.SecureRandom
 import java.time.Instant
@@ -48,13 +49,17 @@ enum class PassphraseStrength {
 object EncryptedVaultEngine {
 
     const val VAULT_FORMAT_ID = "VEKTORLOG_VAULT_V1"
+    const val MAX_VAULT_FILE_BYTES = 32 * 1024 * 1024
     private const val KDF_ALGORITHM = "PBKDF2WithHmacSHA256"
+    private const val CIPHER_LABEL = "AES-256-GCM"
+    private const val COMPRESSION_LABEL = "GZIP"
     private const val DEFAULT_ITERATIONS = 120_000
     private const val KEY_BITS = 256
     private const val SALT_BYTES = 16
     private const val IV_BYTES = 12
     private const val GCM_TAG_BITS = 128
-    private const val AAD_HEADER = "VEKTORLOG_VAULT_V1|AES-256-GCM|GZIP"
+    private const val LEGACY_AAD_HEADER = "VEKTORLOG_VAULT_V1|AES-256-GCM|GZIP"
+    private val FORMAT_HEADER_REGEX = Regex(""""format"\s*:\s*"VEKTORLOG_VAULT_V1"""")
 
     private val secureRandom = SecureRandom()
     private val isoFormatter = DateTimeFormatter.ISO_INSTANT.withZone(ZoneOffset.UTC)
@@ -76,15 +81,38 @@ object EncryptedVaultEngine {
 
     /**
      * Quick envelope sniffer to route encrypted `.vlvault.json` files to the passphrase decrypt dialog.
+     * Restricts inspection to the leading JSON envelope header so track notes mentioning the format ID
+     * inside normal plaintext backups do not false-positive.
      */
     fun isEncryptedVault(rawContent: String): Boolean {
         val trimmed = rawContent.trimStart()
         if (!trimmed.startsWith("{")) return false
-        return trimmed.contains("\"$VAULT_FORMAT_ID\"")
+        val header = trimmed.take(1024)
+        return FORMAT_HEADER_REGEX.containsMatchIn(header)
+    }
+
+    /**
+     * Reads a vault file from [inputStream] with a hard byte limit ([maxBytes]) to avoid OOM on crafted files.
+     * Returns null if the stream exceeds [maxBytes].
+     */
+    fun readBoundedVaultText(inputStream: InputStream, maxBytes: Int = MAX_VAULT_FILE_BYTES): String? {
+        val out = ByteArrayOutputStream(minOf(65_536, maxBytes))
+        val buf = ByteArray(16 * 1024)
+        var total = 0
+        while (true) {
+            val n = inputStream.read(buf)
+            if (n <= 0) break
+            total += n
+            if (total > maxBytes) return null
+            out.write(buf, 0, n)
+        }
+        return out.toString(StandardCharsets.UTF_8.name()).removePrefix("\uFEFF")
     }
 
     /**
      * Compresses and encrypts a plaintext JSON backup into a self-describing AES-256-GCM vault envelope.
+     * Binds all envelope metadata fields (`format`, `kdf`, `iterations`, `cipher`, `compression`, `createdAtUtc`)
+     * into GCM Authenticated Associated Data (AAD) so tampering with ANY header field fails authentication.
      */
     fun encryptBackup(
         plaintextJson: String,
@@ -99,6 +127,15 @@ object EncryptedVaultEngine {
         val keyBytes = deriveKey(passphrase, salt, iter)
 
         try {
+            val createdAt = isoFormatter.format(Instant.now())
+            val aadBytes = buildHeaderAad(
+                format = VAULT_FORMAT_ID,
+                kdf = KDF_ALGORITHM,
+                iterations = iter,
+                cipher = CIPHER_LABEL,
+                compression = COMPRESSION_LABEL,
+                createdAtUtc = createdAt
+            )
             val compressed = gzipCompress(plaintextJson.toByteArray(StandardCharsets.UTF_8))
             val cipher = Cipher.getInstance("AES/GCM/NoPadding")
             cipher.init(
@@ -106,17 +143,17 @@ object EncryptedVaultEngine {
                 SecretKeySpec(keyBytes, "AES"),
                 GCMParameterSpec(GCM_TAG_BITS, iv)
             )
-            cipher.updateAAD(AAD_HEADER.toByteArray(StandardCharsets.UTF_8))
+            cipher.updateAAD(aadBytes)
             val ciphertext = cipher.doFinal(compressed)
 
-            val createdAt = isoFormatter.format(Instant.now())
             val b64 = Base64.getEncoder()
             val envelope = JSONObject()
                 .put("format", VAULT_FORMAT_ID)
+                .put("aadVersion", 2)
                 .put("kdf", KDF_ALGORITHM)
                 .put("iterations", iter)
-                .put("cipher", "AES-256-GCM")
-                .put("compression", "GZIP")
+                .put("cipher", CIPHER_LABEL)
+                .put("compression", COMPRESSION_LABEL)
                 .put("createdAtUtc", createdAt)
                 .put("saltB64", b64.encodeToString(salt))
                 .put("ivB64", b64.encodeToString(iv))
@@ -143,8 +180,15 @@ object EncryptedVaultEngine {
         val root = runCatching { JSONObject(vaultJson) }.getOrNull()
             ?: return VaultDecryptResult.Failure(VaultError.INVALID_FORMAT, "Malformed JSON")
 
-        if (root.optString("format") != VAULT_FORMAT_ID) {
+        val format = root.optString("format", "")
+        if (format != VAULT_FORMAT_ID) {
             return VaultDecryptResult.Failure(VaultError.INVALID_FORMAT, "Unknown vault format")
+        }
+        val kdf = root.optString("kdf", "")
+        val cipherLabel = root.optString("cipher", "")
+        val compression = root.optString("compression", "")
+        if (kdf != KDF_ALGORITHM || cipherLabel != CIPHER_LABEL || compression != COMPRESSION_LABEL) {
+            return VaultDecryptResult.Failure(VaultError.INVALID_FORMAT, "Unsupported vault algorithm header")
         }
 
         val iterations = root.optInt("iterations", DEFAULT_ITERATIONS)
@@ -160,6 +204,14 @@ object EncryptedVaultEngine {
             return VaultDecryptResult.Failure(VaultError.INVALID_FORMAT, "Missing or invalid vault payload")
         }
 
+        val createdAtUtc = root.optString("createdAtUtc", "")
+        val aadVersion = root.optInt("aadVersion", 1)
+        val aadBytes = if (aadVersion >= 2) {
+            buildHeaderAad(format, kdf, iterations, cipherLabel, compression, createdAtUtc)
+        } else {
+            LEGACY_AAD_HEADER.toByteArray(StandardCharsets.UTF_8)
+        }
+
         val keyBytes = deriveKey(passphrase, salt, iterations)
         return try {
             val cipher = Cipher.getInstance("AES/GCM/NoPadding")
@@ -168,12 +220,12 @@ object EncryptedVaultEngine {
                 SecretKeySpec(keyBytes, "AES"),
                 GCMParameterSpec(GCM_TAG_BITS, iv)
             )
-            cipher.updateAAD(AAD_HEADER.toByteArray(StandardCharsets.UTF_8))
+            cipher.updateAAD(aadBytes)
             val compressed = cipher.doFinal(ciphertext)
             val plainBytes = gzipDecompress(compressed)
             VaultDecryptResult.Success(
                 plaintextJson = String(plainBytes, StandardCharsets.UTF_8),
-                createdAtUtc = root.optString("createdAtUtc", "")
+                createdAtUtc = createdAtUtc
             )
         } catch (_: AEADBadTagException) {
             VaultDecryptResult.Failure(VaultError.WRONG_PASSWORD_OR_TAMPERED)
@@ -183,6 +235,15 @@ object EncryptedVaultEngine {
             keyBytes.fill(0)
         }
     }
+
+    private fun buildHeaderAad(
+        format: String,
+        kdf: String,
+        iterations: Int,
+        cipher: String,
+        compression: String,
+        createdAtUtc: String
+    ): ByteArray = "$format|$kdf|$iterations|$cipher|$compression|$createdAtUtc".toByteArray(StandardCharsets.UTF_8)
 
     private fun deriveKey(passphrase: CharArray, salt: ByteArray, iterations: Int): ByteArray {
         val spec = PBEKeySpec(passphrase, salt, iterations, KEY_BITS)

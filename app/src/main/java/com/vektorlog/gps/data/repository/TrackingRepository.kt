@@ -656,7 +656,7 @@ class TrackingRepository(
             "CSV" -> TrackExporter.exportCsv(track, points, places, effectiveOpts.redactPrivacyZones, effectiveOpts)
             "TCX" -> TrackExporter.exportTcx(track, points, places, effectiveOpts.redactPrivacyZones, effectiveOpts)
             "NMEA" -> TrackExporter.exportNmea0183(track, points, places, effectiveOpts.redactPrivacyZones, effectiveOpts)
-            "REPORT" -> TrackExporter.exportAnalyticsReport(track, points, places, effectiveOpts.redactPrivacyZones)
+            "REPORT" -> TrackExporter.exportAnalyticsReport(track, points, places, effectiveOpts.redactPrivacyZones, effectiveOpts)
             "PROOF" -> TrackIntegrityEngine.exportForensicProofJson(track, points, places, effectiveOpts.redactPrivacyZones)
             else -> TrackExporter.exportGpx(track, points, waypoints, places, effectiveOpts.redactPrivacyZones, effectiveOpts)
         }

@@ -25,6 +25,7 @@ object AppSecurityLockEngine {
     private const val KEY_BITS = 256
     private const val SALT_BYTES = 16
     private const val MAX_ATTEMPTS_BEFORE_LOCKOUT = 5
+    private const val MAX_COOLDOWN_MS = 300_000L
     private val secureRandom = SecureRandom()
 
     fun isValidPinFormat(pin: String): Boolean =
@@ -73,12 +74,17 @@ object AppSecurityLockEngine {
         lockedUntilEpochMs: Long,
         nowMs: Long
     ): PinAttemptOutcome {
-        if (lockedUntilEpochMs > nowMs) {
-            val remSec = ((lockedUntilEpochMs - nowMs + 999L) / 1000L).toInt().coerceAtLeast(1)
+        val effectiveLockUntil = if (lockedUntilEpochMs > nowMs + MAX_COOLDOWN_MS) {
+            nowMs + MAX_COOLDOWN_MS
+        } else {
+            lockedUntilEpochMs
+        }
+        if (effectiveLockUntil > nowMs) {
+            val remSec = ((effectiveLockUntil - nowMs + 999L) / 1000L).toInt().coerceAtLeast(1)
             return PinAttemptOutcome(
                 unlocked = false,
                 failedAttempts = priorFailedAttempts,
-                lockedUntilEpochMs = lockedUntilEpochMs,
+                lockedUntilEpochMs = effectiveLockUntil,
                 remainingCooldownSec = remSec
             )
         }
@@ -110,7 +116,26 @@ object AppSecurityLockEngine {
     }
 
     /**
+     * Resolves initial vault lock state during Activity creation (fail-closed on cold start,
+     * OS process death, or missing state; preserves lock state across same-process config changes
+     * like screen rotation so rotating the phone can NEVER bypass an active PIN lock).
+     */
+    fun resolveInitialLockState(
+        appLockEnabled: Boolean,
+        hasSavedInstanceState: Boolean,
+        savedLockState: Boolean?,
+        savedProcessToken: String?,
+        currentProcessToken: String
+    ): Boolean {
+        if (!appLockEnabled) return false
+        if (!hasSavedInstanceState) return true
+        if (savedProcessToken.isNullOrBlank() || savedProcessToken != currentProcessToken) return true
+        return savedLockState ?: true
+    }
+
+    /**
      * Returns true if the app should re-lock after returning from background.
+     * Fails closed if clock moved backward while backgrounded.
      */
     fun shouldRelockAfterBackground(
         appLockEnabled: Boolean,
@@ -121,7 +146,8 @@ object AppSecurityLockEngine {
     ): Boolean {
         if (!appLockEnabled || !hasConfiguredPin) return false
         if (backgroundedAtMs <= 0L) return true
-        val elapsedMs = (resumedAtMs - backgroundedAtMs).coerceAtLeast(0L)
+        if (resumedAtMs < backgroundedAtMs) return true
+        val elapsedMs = resumedAtMs - backgroundedAtMs
         return elapsedMs >= timeoutSeconds.coerceAtLeast(0) * 1000L
     }
 

@@ -43,7 +43,7 @@ object SafetyBeaconEngine {
             return DeadManSwitchState(enabled = false)
         }
         val remainingMs = deadlineEpochMs - nowMs
-        val remSec = (remainingMs / 1000L).coerceAtLeast(0L)
+        val remSec = if (remainingMs > 0L) (remainingMs + 999L) / 1000L else 0L
         val overdue = remainingMs <= 0L
         val warning = !overdue && remSec <= 300L
         return DeadManSwitchState(
@@ -89,7 +89,8 @@ object SafetyBeaconEngine {
         sb.appendLine("SOS — VEKTORLOG EMERGENCY BEACON")
         if (reasonLabel.isNotBlank()) sb.appendLine("Trigger: $reasonLabel")
         if (contactName.isNotBlank()) sb.appendLine("Attn: $contactName")
-        sb.appendLine("GPS: $dd (±${accuracyM.toInt()}m)")
+        val accPart = if (accuracyM.isFinite() && accuracyM > 0f) " (±${accuracyM.toInt()}m)" else ""
+        sb.appendLine("GPS: $dd$accPart")
         sb.appendLine("DMS: $dms")
         sb.appendLine("MGRS: $mgrs")
         sb.appendLine("Plus Code: $plusCode")

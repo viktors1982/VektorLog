@@ -10,8 +10,11 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
+import java.util.UUID
 
 class VektorLogContainer(app: Application) {
+    /** Unique token per OS process launch; allows Activity recreation to detect OS process death cleanly. */
+    val processSessionToken: String = UUID.randomUUID().toString()
     val applicationScope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     val database: VektorLogDatabase = VektorLogDatabase.getInstance(app)
     val settingsRepository: SettingsRepository = SettingsRepository(app)

@@ -89,6 +89,8 @@ object StorageHealthEngine {
     }
 
     private fun areProbableDuplicates(a: TrackEntity, b: TrackEntity): Boolean {
+        // Never treat an intentionally reversed Ghost return copy as a duplicate of its forward original
+        if ((a.profileName == "REVERSED") != (b.profileName == "REVERSED")) return false
         if (abs(a.startedAtMs - b.startedAtMs) > 60_000L) return false
         val maxDist = maxOf(a.distanceMeters, b.distanceMeters, 1.0)
         val distDiff = abs(a.distanceMeters - b.distanceMeters)
@@ -98,8 +100,22 @@ object StorageHealthEngine {
         val aLon = a.startLon
         val bLat = b.startLat
         val bLon = b.startLon
-        if (aLat != null && aLon != null && bLat != null && bLon != null) {
-            if (GeoMath.distanceMeters(aLat, aLon, bLat, bLon) > 150.0) return false
+        val hasStartCoords = aLat != null && aLon != null && bLat != null && bLon != null
+        if (hasStartCoords) {
+            if (GeoMath.distanceMeters(aLat!!, aLon!!, bLat!!, bLon!!) > 150.0) return false
+        } else if (a.startedAtMs == GeoPrivacyObfuscator.ANONYMIZED_EPOCH_MS &&
+            b.startedAtMs == GeoPrivacyObfuscator.ANONYMIZED_EPOCH_MS
+        ) {
+            // Two timestamp-anonymized tracks lacking start coordinates cannot be safely proven duplicate
+            return false
+        }
+
+        val aEndLat = a.endLat
+        val aEndLon = a.endLon
+        val bEndLat = b.endLat
+        val bEndLon = b.endLon
+        if (aEndLat != null && aEndLon != null && bEndLat != null && bEndLon != null) {
+            if (GeoMath.distanceMeters(aEndLat, aEndLon, bEndLat, bEndLon) > 150.0) return false
         }
         return true
     }
