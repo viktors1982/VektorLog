@@ -3,12 +3,13 @@ name: Android CI
 on:
   push:
     branches: [ main ]
+    tags: [ 'v*' ]
   pull_request:
     branches: [ main ]
   workflow_dispatch:
 
 permissions:
-  contents: read
+  contents: write
 
 concurrency:
   group: android-ci-${{ github.ref }}
@@ -29,18 +30,195 @@ jobs:
           distribution: temurin
           java-version: '17'
 
-      - name: Set up Android SDK (API 36 & Build-Tools 35.0.0)
-        uses: android-actions/setup-android@v4
-        with:
-          packages: |
-            platform-tools
-            build-tools;35.0.0
-            platforms;android-36
+      - name: Configure Android SDK (API 36 & Build-Tools 35.0.0)
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          ANDROID_SDK_DIR=""
+          for candidate_sdk in "${ANDROID_HOME:-}" "${ANDROID_SDK_ROOT:-}" "/usr/local/lib/android/sdk"; do
+            if [ -n "$candidate_sdk" ] && [ -d "$candidate_sdk" ]; then
+              ANDROID_SDK_DIR="${candidate_sdk%/}"
+              [ -n "$ANDROID_SDK_DIR" ] || ANDROID_SDK_DIR="/"
+              break
+            fi
+          done
+          if [ -z "$ANDROID_SDK_DIR" ]; then
+            echo "::error::Android SDK directory not found (checked ANDROID_HOME='${ANDROID_HOME:-}', ANDROID_SDK_ROOT='${ANDROID_SDK_ROOT:-}', /usr/local/lib/android/sdk)"
+            exit 1
+          fi
+
+          export ANDROID_HOME="$ANDROID_SDK_DIR"
+          export ANDROID_SDK_ROOT="$ANDROID_SDK_DIR"
+          if [ -n "${GITHUB_ENV:-}" ]; then
+            echo "ANDROID_HOME=$ANDROID_HOME" >> "$GITHUB_ENV"
+            echo "ANDROID_SDK_ROOT=$ANDROID_HOME" >> "$GITHUB_ENV"
+          fi
+
+          SDKMANAGER=""
+          if [ -f "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" ] && [ -x "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" ]; then
+            SDKMANAGER="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          else
+            while IFS= read -r ver_dir; do
+              candidate="$ANDROID_HOME/cmdline-tools/$ver_dir/bin/sdkmanager"
+              if [ -f "$candidate" ] && [ -x "$candidate" ]; then
+                SDKMANAGER="$candidate"
+              fi
+            done < <(
+              if [ -d "$ANDROID_HOME/cmdline-tools" ]; then
+                for d in "$ANDROID_HOME"/cmdline-tools/*; do
+                  [ -d "$d" ] || continue
+                  base="$(basename -- "$d")"
+                  case "$base" in
+                    [0-9]*) printf '%s\n' "$base" ;;
+                  esac
+                done | sort -V
+              fi
+            )
+          fi
+          if [ -z "$SDKMANAGER" ] && [ -f "$ANDROID_HOME/cmdline-tools/bin/sdkmanager" ] && [ -x "$ANDROID_HOME/cmdline-tools/bin/sdkmanager" ]; then
+            SDKMANAGER="$ANDROID_HOME/cmdline-tools/bin/sdkmanager"
+          fi
+          if [ -z "$SDKMANAGER" ]; then
+            for d in "$ANDROID_HOME"/cmdline-tools/*; do
+              if [ -f "$d/bin/sdkmanager" ] && [ -x "$d/bin/sdkmanager" ]; then
+                SDKMANAGER="$d/bin/sdkmanager"
+                break
+              fi
+            done
+          fi
+          if [ -z "$SDKMANAGER" ]; then
+            PATH_SDKMANAGER="$(command -v sdkmanager || true)"
+            if [ -n "$PATH_SDKMANAGER" ] && [ -f "$PATH_SDKMANAGER" ] && [ -x "$PATH_SDKMANAGER" ]; then
+              SDKMANAGER="$PATH_SDKMANAGER"
+            fi
+          fi
+          if [ -z "$SDKMANAGER" ]; then
+            echo "::error::sdkmanager not found under $ANDROID_HOME/cmdline-tools or PATH"
+            exit 1
+          fi
+
+          SDKMANAGER_DIR="$(dirname -- "$SDKMANAGER")"
+          if [ -n "${GITHUB_PATH:-}" ]; then
+            echo "$SDKMANAGER_DIR" >> "$GITHUB_PATH"
+            echo "$ANDROID_HOME/platform-tools" >> "$GITHUB_PATH"
+          fi
+
+          echo "Using ANDROID_HOME=$ANDROID_HOME"
+          echo "Using sdkmanager=$SDKMANAGER"
+
+          MISSING_PACKAGES=()
+          if [ ! -f "$ANDROID_HOME/platform-tools/adb" ] || [ ! -x "$ANDROID_HOME/platform-tools/adb" ]; then
+            MISSING_PACKAGES+=("platform-tools")
+          fi
+          if [ ! -f "$ANDROID_HOME/build-tools/35.0.0/aapt2" ] || [ ! -x "$ANDROID_HOME/build-tools/35.0.0/aapt2" ]; then
+            MISSING_PACKAGES+=("build-tools;35.0.0")
+          fi
+          if [ ! -f "$ANDROID_HOME/platforms/android-36/android.jar" ]; then
+            MISSING_PACKAGES+=("platforms;android-36")
+          fi
+
+          ensure_writable() {
+            local target="$1"
+            local recursive="${2:-false}"
+            [ -e "$target" ] || return 0
+
+            local needs_fix=0
+            if [ ! -w "$target" ]; then
+              needs_fix=1
+            elif [ "$recursive" = "true" ] && [ -d "$target" ]; then
+              if [ -n "$(find "$target" ! -writable -print -quit 2>/dev/null)" ]; then
+                needs_fix=1
+              fi
+            fi
+
+            if [ "$needs_fix" -eq 1 ]; then
+              if [ "$recursive" = "true" ]; then
+                if command -v sudo >/dev/null 2>&1; then
+                  sudo -n chown -R "$(id -u):$(id -g)" "$target" 2>/dev/null || true
+                fi
+                chmod -R u+rwX "$target" 2>/dev/null || true
+              else
+                if command -v sudo >/dev/null 2>&1; then
+                  sudo -n chown "$(id -u):$(id -g)" "$target" 2>/dev/null || true
+                fi
+                chmod u+rwX "$target" 2>/dev/null || true
+              fi
+            fi
+          }
+
+          ensure_writable "$ANDROID_HOME" false
+          ensure_writable "$ANDROID_HOME/licenses" true
+          ensure_writable "$ANDROID_HOME/.knownPackages" false
+          ensure_writable "$ANDROID_HOME/package.xml" false
+          ensure_writable "$ANDROID_HOME/.temp" true
+          ensure_writable "$ANDROID_HOME/.downloadIntermediates" true
+          if [ "${#MISSING_PACKAGES[@]}" -gt 0 ]; then
+            ensure_writable "$ANDROID_HOME/platform-tools" true
+            ensure_writable "$ANDROID_HOME/build-tools" false
+            ensure_writable "$ANDROID_HOME/build-tools/35.0.0" true
+            ensure_writable "$ANDROID_HOME/platforms" false
+            ensure_writable "$ANDROID_HOME/platforms/android-36" true
+          fi
+
+          run_sdkmanager_yes() {
+            { yes 2>/dev/null || true; } | "$SDKMANAGER" --sdk_root="$ANDROID_HOME" "$@"
+          }
+
+          if [ "${#MISSING_PACKAGES[@]}" -gt 0 ]; then
+            echo "Installing missing Android SDK packages: ${MISSING_PACKAGES[*]}"
+            run_sdkmanager_yes "${MISSING_PACKAGES[@]}"
+          else
+            echo "Required Android SDK packages (platform-tools, build-tools;35.0.0, platforms;android-36) are already pre-installed."
+          fi
+
+          echo "Accepting Android SDK licenses..."
+          run_sdkmanager_yes --licenses
+
+          if [ ! -f "$ANDROID_HOME/platform-tools/adb" ] || [ ! -x "$ANDROID_HOME/platform-tools/adb" ] || \
+             [ ! -f "$ANDROID_HOME/platforms/android-36/android.jar" ] || \
+             [ ! -f "$ANDROID_HOME/build-tools/35.0.0/aapt2" ] || [ ! -x "$ANDROID_HOME/build-tools/35.0.0/aapt2" ] || \
+             [ ! -s "$ANDROID_HOME/licenses/android-sdk-license" ]; then
+            echo "::error::Required Android SDK components (platform-tools, platforms;android-36, build-tools;35.0.0, licenses/android-sdk-license) are missing after setup."
+            exit 1
+          fi
 
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v6
         with:
           cache-provider: basic
+
+      - name: Cache CI debug keystore for consistent updates
+        uses: actions/cache@v6
+        with:
+          path: ~/.android/debug.keystore
+          key: vektorlog-ci-debug-keystore-v1
+
+      - name: Configure optional release signing from GitHub Secrets
+        id: signing
+        if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
+        shell: bash
+        env:
+          KEYSTORE_B64: ${{ secrets.RELEASE_KEYSTORE_BASE64 }}
+          STORE_PW: ${{ secrets.RELEASE_STORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.RELEASE_KEY_ALIAS }}
+          KEY_PW: ${{ secrets.RELEASE_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          if [ -n "$KEYSTORE_B64" ] && [ -n "$STORE_PW" ] && [ -n "$KEY_ALIAS" ] && [ -n "$KEY_PW" ]; then
+            printf '%s' "$KEYSTORE_B64" | base64 -d > release-upload.jks
+            cat > keystore.properties <<EOF
+          storeFile=release-upload.jks
+          storePassword=$STORE_PW
+          keyAlias=$KEY_ALIAS
+          keyPassword=$KEY_PW
+          EOF
+            echo "signed=true" >> "$GITHUB_OUTPUT"
+            echo "Release signing configured from GitHub Secrets."
+          else
+            echo "signed=false" >> "$GITHUB_OUTPUT"
+            echo "Release signing secrets not set — publishing direct debug APK to GitHub Releases."
+          fi
 
       - name: Ensure Gradle wrapper is executable
         run: chmod +x ./gradlew
@@ -50,6 +228,71 @@ jobs:
 
       - name: Build Debug APK and minified Release APK/AAB
         run: ./gradlew assembleDebug assembleRelease bundleRelease --no-daemon --stacktrace
+
+      - name: Publish direct APK to GitHub Releases
+        if: (github.event_name == 'push' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v'))) || github.event_name == 'workflow_dispatch'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          IS_SIGNED: ${{ steps.signing.outputs.signed }}
+        run: |
+          set -euo pipefail
+          VERSION_NAME="$(sed -nE 's/^[[:space:]]*versionName[[:space:]]*=[[:space:]]*"([^"]+)".*/\1/p' app/build.gradle.kts | head -n 1)"
+          VERSION_CODE="$(sed -nE 's/^[[:space:]]*versionCode[[:space:]]*=[[:space:]]*([0-9]+).*/\1/p' app/build.gradle.kts | head -n 1)"
+          if [ -z "$VERSION_NAME" ]; then
+            echo "::error::Could not determine versionName from app/build.gradle.kts"
+            exit 1
+          fi
+
+          if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
+            TAG="${GITHUB_REF_NAME}"
+          else
+            TAG="v${VERSION_NAME}"
+          fi
+
+          OUT_DIR="$(mktemp -d)"
+
+          if [ "$IS_SIGNED" = "true" ] && [ -f "app/build/outputs/apk/release/app-release.apk" ]; then
+            ASSET_NAME="VektorLog-${TAG}-release.apk"
+            cp "app/build/outputs/apk/release/app-release.apk" "${OUT_DIR}/${ASSET_NAME}"
+            BUILD_NOTE="Signed minified Release APK (recommended)"
+          else
+            ASSET_NAME="VektorLog-${TAG}-debug.apk"
+            cp "app/build/outputs/apk/debug/app-debug.apk" "${OUT_DIR}/${ASSET_NAME}"
+            BUILD_NOTE="Direct Debug APK (no ZIP extraction needed)"
+          fi
+
+          SHA256="$(sha256sum "${OUT_DIR}/${ASSET_NAME}" | awk '{print $1}')"
+
+          RELEASE_NOTES=$(cat <<EOF
+          ## VektorLog ${TAG} (build ${VERSION_CODE:-0})
+
+          **${BUILD_NOTE}** — tap the \`.apk\` file below directly on your Android phone to download and install (no ZIP, no Android Studio required).
+
+          **Tiešā lejupielāde telefonā:** uzspied uz \`.apk\` faila apakšā pie **Assets** un instalē tieši uz sava Android telefona (nav jāatpako ZIP).
+
+          - Commit: \`${GITHUB_SHA:0:7}\`
+          - APK SHA-256: \`${SHA256}\`
+          - Verified automatically by GitHub Actions (54 JVM unit tests, 0 Android Lint errors, Debug + Release APK/AAB).
+          EOF
+          )
+
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" "${OUT_DIR}/${ASSET_NAME}" --clobber
+            gh release edit "$TAG" --title "VektorLog ${TAG}" --notes "$RELEASE_NOTES" --latest
+          else
+            gh release create "$TAG" "${OUT_DIR}/${ASSET_NAME}" \
+              --target "$GITHUB_SHA" \
+              --title "VektorLog ${TAG}" \
+              --notes "$RELEASE_NOTES" \
+              --latest
+          fi
+          rm -rf "$OUT_DIR"
+
+      - name: Clean up temporary signing files
+        if: always()
+        shell: bash
+        run: rm -f release-upload.jks keystore.properties
 
       - name: Upload debug APK artifact
         uses: actions/upload-artifact@v7

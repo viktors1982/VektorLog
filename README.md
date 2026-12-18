@@ -2,7 +2,7 @@
 
 **24 Integrated Pro Super-Tracking Features: Adaptive Multi-Profile GNSS Engine • 2D Kalman Anti-Drift Filter • Live Multi-Constellation GNSS Skyplot & Dual-Band L1/L5 • Barometric Altitude Fusion & Storm Trend • Offline Web-Mercator Vector Map + Opt-in Cached OSM/Dark/Topo Tiles • 6-Mode Color-Coded Tracks • 1×–60× Trip Playback • Lifetime Density Heatmap • Fog of War World Explorer • Daily Semantic Timeline (Trips & Stays) • Saved Places & Geofence Alerts • Privacy Zone Redaction • Geotagged Waypoints & Park-Car Backtrack Compass Radar • Speed/Elevation Charts & Splits • Track Toolkit (Douglas-Peucker, Outlier Cleaner, Trim, Split, Merge) • GPX/KML/GeoJSON/CSV/JSON Export • Google Maps Timeline JSON Importer • Shareable OLED Route Story Card PNG • Glance Widget, QS Tile, Floating HUD & Shortcuts**
 
-[English](#english) · [Latviešu](#latviešu) · [Research & 24-Feature Design](docs/RESEARCH_AND_DESIGN.md) · [Privacy Policy](PRIVACY.md) · [Google Play Release Guide](docs/GOOGLE_PLAY_RELEASE.md)
+[English](#english) · [Latviešu](#latviešu) · [Direct APK Download (Releases)](https://github.com/viktors1982/VektorLog/releases/latest) · [Research & 24-Feature Design](docs/RESEARCH_AND_DESIGN.md) · [Privacy Policy](PRIVACY.md) · [Google Play Release Guide](docs/GOOGLE_PLAY_RELEASE.md)
 
 > Native Android application built with **Kotlin 2.0**, **Jetpack Compose (Material 3 + OLED Pure Black `#000000`)**, **Jetpack Glance**, **Room SQLite (WAL mode + schema export)**, **DataStore**, and **WorkManager**. Zero Google Play Services lock-in, zero accounts, zero ads, English default UI with full **Latvian (`lv`)** localization, targeting **Android 16 (`compileSdk / targetSdk 36`)** with compatibility down to **Android 8.0 (API 26)**.
 
