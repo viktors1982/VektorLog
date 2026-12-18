@@ -162,7 +162,12 @@ fun VektorLogNavHost(
                 TrackDetailScreen(
                     container = container,
                     trackId = trackId,
-                    onBack = { navController.popBackStack() }
+                    onBack = { navController.popBackStack() },
+                    onOpenTrack = { targetId ->
+                        if (targetId != trackId) {
+                            navController.navigate("track/$targetId")
+                        }
+                    }
                 )
             }
         }

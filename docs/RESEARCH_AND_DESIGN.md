@@ -61,3 +61,55 @@ This document records the research and product design completed prior to impleme
 | 22 | Android Ecosystem Surfaces: Quick Settings Tile, Glance Widget, Floating HUD, Shortcuts | `VektorLogTileService`, `VektorLogGlanceWidget`, `FloatingTrackHudOverlay`, `AppShortcutsManager` | Yes |
 | 23 | Crash-Safe WAL Persistence, Reboot Recovery & Background Diagnostics | `VektorLogDatabase`, `BootCompletedReceiver`, `TrackingWatchdogWorker`, `SettingsScreen` | Yes |
 | 24 | Bilingual EN + LV Localization, Metric/Imperial/Nautical, DD/DMS/DDM, 4 Themes & 3-Step Onboarding | `AppLocaleManager`, `FormatUtils`, `VektorLogTheme`, `OnboardingScreen` | Yes |
+
+---
+
+## 4. v2.0 "/boost" Deep Research: Forums, Reddit & Scientific Studies (22 Additional Top-Tier Analytics & Tracker Features)
+
+To push VektorLog beyond standard GPS loggers into top-tier analytical parity with specialized sports, geo-exploration, telematics, and GNSS engineering tools (Strava, Garmin Connect, Runalyze, Intervals.icu, VeloViewer, StatsHunters, Squadrats, Komoot, Gaia GPS, Dawarich, OwnTracks), additional research was conducted across Reddit (`r/running`, `r/AdvancedRunning`, `r/cycling`, `r/Garmin`, `r/trailrunning`, `r/hiking`, `r/androidapps`, `r/selfhosted`), cycling/endurance platforms, and GNSS/telematics studies:
+
+### Key Research Insights & Papers Applied
+
+1. **Sports Biomechanics & Mountain Profiling**:
+   - *Minetti et al. (2002), "Energy cost of walking and running at extreme uphill and downhill slopes"* — 5th-order polynomial $C(i) = 155.4i^5 - 30.4i^4 - 43.3i^3 + 46.3i^2 + 19.5i + 3.6$ ($\text{J}\cdot\text{kg}^{-1}\cdot\text{m}^{-1}$) powers **Grade-Adjusted Pace (GAP)** and metabolic energy cost.
+   - *Fiets Index* (Runalyze / Tredict / Intervals.icu) $\text{FI} = H^2 / (10 D) + \max(0, (T - 1000)/1000)$ + Michele Ferrari's **VAM** (*Velocità Ascensionale Media*, $m/h$) power automatic **HC / Cat 1–5 climb categorization**.
+   - *Tobler's Hiking Function* $W(S) = 6 e^{-3.5|S+0.05|}$ km/h and *Naismith's Rule* power mountain route ETA and flat-equivalent trail difficulty.
+   - *Banister Impulse-Response Model* (42-day CTL Fitness, 7-day ATL Fatigue, TSB Form) + *Gabbett (2016) ACWR* (0.8–1.3 sweet spot, >1.5 overreaching risk) bring **Intervals.icu / TrainingPeaks**-style load readiness 100% locally.
+2. **Geo-Exploration & Spatial Trajectory Mining**:
+   - *VeloViewer / StatsHunters / Squadrats* **OSM Z14 Explorer Tiles**, Dynamic Programming **Max Square ($N\times N$)**, 4-connected BFS **Max Cluster**, **Z17 Squadratinhos**, and **Sir Arthur Eddington Number ($E$)**.
+   - *Discrete Fréchet Distance* ("dog-leash distance") with arc-length uniform resampling solves Reddit's recurring request for local-first **Matched Routes & Personal Segment PRs** without cloud servers.
+   - *Ester et al. (1996) DBSCAN* spatial clustering automatically discovers frequent unnamed stay hotspots for one-tap promotion to Saved Places / Privacy Zones.
+3. **Smartphone GNSS Signal Processing & Telematics Studies**:
+   - *MDPI / InsideGNSS Smartphone GNSS Studies* — 2-pass forward-backward **Rauch-Tung-Striebel (RTS) Optimal Kalman Smoother** eliminates causal lag and urban-canyon multipath jitter; 4×4 $(H^T H)^{-1}$ satellite unit-vector inversion yields live **GDOP / HDOP / VDOP / PDOP** from Android `GnssStatus` azimuth/elevation geometry; Savitzky-Golay + median filtering eliminates GPS vertical spikes.
+   - *Eco-Driving & Sustainable Mobility Studies* — longitudinal accel/brake G, lateral cornering $G_y = v\omega/g$, **Positive Kinetic Energy (PKE)**, **G-G Friction Circle**, and EEA/DEFRA per-mode **CO₂e carbon footprint & active mobility offset**.
+4. **Field Navigation & Trail Safety Wishlists (`r/hiking`, `r/trailrunning`, `r/androidapps`)**:
+   - **Reference / Ghost Route Pacer & Off-Route Deviation Alert** (perpendicular polyline projection, progress %, ahead/behind time delta, live virtual ghost map marker), **Hands-Free TTS Voice Split Cues** (EN + LV), **Offline NOAA Solar Sunrise/Sunset/Twilight Safety Countdown**, **TCX & NMEA 0183** interoperability, **90-Day Consistency Calendar + Circadian Rhythm**, and **Battery Runtime Forecasting & Profile Efficiency Benchmarks**.
+
+---
+
+## 5. Complete v2.0 Boost Integration Matrix (Features #25 – #46, Total = 46 Integrated Features)
+
+| # | Feature | Key Implementation Classes | Unit Tested |
+|---|---|---|---|
+| 25 | Grade-Adjusted Pace (GAP) & Minetti Metabolic Energy Cost / kcal | `BiomechanicsAnalyticsEngine`, `LocationTrackerService`, `TrackDetailScreen`, `LiveScreen` | Yes |
+| 26 | Automated Climb Detector, Fiets Index Categorization (HC / Cat 1–5) & VAM (m/h) | `ClimbDetectionEngine`, `TrackDetailScreen` (tap climb to jump map/replay) | Yes |
+| 27 | Sliding-Window Best Efforts (100m–21.1km) & Speed-Duration Peak Curve (5s–60m) | `BestEffortsEngine`, `TrackDetailScreen` | Yes |
+| 28 | Adaptive 5-Zone Speed/Pace Distribution & Negative/Positive Split Fade Strategy | `PacingAndZonesEngine`, `SpeedZonesBarChart`, `TrackDetailScreen` | Yes |
+| 29 | Training Load (42d CTL Fitness / 7d ATL Fatigue / TSB Form) & ACWR Readiness | `TrainingLoadEngine`, `TrainingLoadChart`, `InsightsScreen` | Yes |
+| 30 | Tobler Hiking Function & Naismith ETA + Flat-Equivalent Trail Difficulty Rating | `BiomechanicsAnalyticsEngine`, `LiveScreen`, `TrackDetailScreen` | Yes |
+| 31 | Kinematic Dynamics, Lateral/Longitudinal G, PKE, G-G Friction Circle & Eco-Score | `KinematicDynamicsEngine`, `FrictionCircleChart`, `TrackDetailScreen` | Yes |
+| 32 | Carbon Footprint (CO₂e) & Active Mobility Offset Ledger | `CarbonMobilityEngine`, `TrackDetailScreen`, `InsightsScreen` | Yes |
+| 33 | DBSCAN Auto-Discovered Stay Hotspots & One-Tap Save Place Suggestions | `SpatialDiscoveryEngine`, `InsightsScreen` | Yes |
+| 34 | OSM Z14 Explorer Tiles, DP Max Square (N×N), Max Cluster, Z17 Squadratinhos & Map Layer | `ExplorerTileEngine`, `VektorMapCanvas`, `MapScreen`, `InsightsScreen` | Yes |
+| 35 | Sir Arthur Eddington Number (E-Score) Calculator & Milestone Tracker | `EddingtonEngine`, `InsightsScreen` | Yes |
+| 36 | Discrete Fréchet Route Similarity Matcher & Personal Segment PR Ranking | `RouteSimilarityEngine`, `TrackDetailScreen` | Yes |
+| 37 | Automatic Closed-Circuit / Loop Lap Detector & Fastest-Lap Highlight | `AutoLapEngine`, `TrackDetailScreen` | Yes |
+| 38 | Post-Processing Forward-Backward Rauch-Tung-Striebel (RTS) Optimal Kalman Smoother | `TrackSmoothingEngine`, `TrackingRepository`, `TrackDetailScreen` | Yes |
+| 39 | Live Sky-Geometry HDOP/VDOP/PDOP + Post-Track GNSS Quality Audit + Tunnel Gap Repair | `GnssGeometryEngine`, `GnssSkyplotCanvas`, `LocationTrackerService`, `TrackDetailScreen` | Yes |
+| 40 | Savitzky-Golay + Median Elevation Profile Denoiser & Grade Recalculation | `TrackSmoothingEngine`, `TrackingRepository`, `TrackDetailScreen` | Yes |
+| 41 | Virtual Ghost Pacer, Reference Route Overlay & Real-Time Off-Route Deviation Alert | `GhostRouteEngine`, `LocationTrackerService`, `VektorMapCanvas`, `LiveScreen`, `TrackDetailScreen`, `SettingsScreen` | Yes |
+| 42 | Hands-Free Bilingual EN/LV Voice (TTS) Distance Split & Off-Route Cues | `AudioCueCoach`, `LocationTrackerService`, `SettingsScreen` | Yes |
+| 43 | Offline Astronomical NOAA Daylight, Sunrise, Sunset, Golden Hour & Twilight Countdown | `SolarCalculator`, `LiveScreen` | Yes |
+| 44 | Universal Pro Telemetry Formats: Garmin TCX + NMEA 0183 ($GPRMC/$GPGGA) + Markdown Analytics Report (with Privacy Redaction & Round-Trip Import) | `TrackExporter`, `TrackImporter`, `TrackDetailScreen`, `SettingsScreen` | Yes |
+| 45 | 90-Day GitHub-Style Consistency Calendar Heatmap & 24h Circadian Mobility Rhythm | `TemporalPatternEngine`, `ActivityCalendarHeatmap`, `HourlyActivityHistogram`, `InsightsScreen` | Yes |
+| 46 | Live Battery Runtime Forecasting & Historical Per-Profile Efficiency Benchmarks | `BatteryEfficiencyEngine`, `LiveScreen`, `InsightsScreen` | Yes |

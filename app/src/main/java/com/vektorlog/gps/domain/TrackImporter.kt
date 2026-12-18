@@ -214,12 +214,15 @@ object TrackImporter {
                     )
                 }
             }
-            header.startsWith("<") || header.contains("<gpx", ignoreCase = true) || header.contains("<kml", ignoreCase = true) -> {
+            header.startsWith("<") || header.contains("<gpx", ignoreCase = true) ||
+                header.contains("<kml", ignoreCase = true) ||
+                header.contains("<TrainingCenterDatabase", ignoreCase = true) ||
+                header.startsWith("\$GP") || header.startsWith("\$GN") -> {
                 val text = readBoundedUtf8(bis, MAX_IN_MEMORY_FALLBACK_BYTES)
                     ?: return StreamImportSummary(
                         "TOO_LARGE",
                         0, 0, 0, 0,
-                        listOf("XML file exceeds 24 MB limit")
+                        listOf("File exceeds 24 MB limit")
                     )
                 emitImportResultSuspend(importAuto(text, fallbackName), onTrackBatch, onWaypoints, onPlaces)
             }
@@ -263,12 +266,15 @@ object TrackImporter {
                     )
                 }
             }
-            header.startsWith("<") || header.contains("<gpx", ignoreCase = true) || header.contains("<kml", ignoreCase = true) -> {
+            header.startsWith("<") || header.contains("<gpx", ignoreCase = true) ||
+                header.contains("<kml", ignoreCase = true) ||
+                header.contains("<TrainingCenterDatabase", ignoreCase = true) ||
+                header.startsWith("\$GP") || header.startsWith("\$GN") -> {
                 val text = readBoundedUtf8(bis, MAX_IN_MEMORY_FALLBACK_BYTES)
                     ?: return StreamImportSummary(
                         "TOO_LARGE",
                         0, 0, 0, 0,
-                        listOf("XML file exceeds 24 MB limit")
+                        listOf("File exceeds 24 MB limit")
                     )
                 emitImportResultSync(importAuto(text, fallbackName), onTrackBatch, onWaypoints, onPlaces)
             }
@@ -773,6 +779,9 @@ object TrackImporter {
             trimmed.startsWith("{") -> importJsonAuto(trimmed, fallbackName)
             trimmed.contains("<gpx", ignoreCase = true) -> importGpx(trimmed, fallbackName)
             trimmed.contains("<kml", ignoreCase = true) -> importKml(trimmed, fallbackName)
+            trimmed.contains("<TrainingCenterDatabase", ignoreCase = true) -> importTcx(trimmed, fallbackName)
+            trimmed.startsWith("\$GP") || trimmed.startsWith("\$GN") || trimmed.contains("\$GPRMC") || trimmed.contains("\$GPGGA") ->
+                importNmea0183(trimmed, fallbackName)
             else -> ImportResult("UNKNOWN", emptyList(), warnings = listOf("Unrecognized file format"))
         }
     }
@@ -1437,6 +1446,171 @@ object TrackImporter {
         }
 
         return ImportResult("KML", bundles, waypoints)
+    }
+
+    /**
+     * Imports Garmin Training Center XML (TCX) activities into VektorLog tracks.
+     */
+    fun importTcx(raw: String, fallbackName: String): ImportResult {
+        val activityRegex = Regex("""<Activity\b([^>]*)>(.*?)</Activity>""", setOf(RegexOption.DOT_MATCHES_ALL, RegexOption.IGNORE_CASE))
+        val tpRegex = Regex("""<Trackpoint\b[^>]*>(.*?)</Trackpoint>""", setOf(RegexOption.DOT_MATCHES_ALL, RegexOption.IGNORE_CASE))
+        val bundles = mutableListOf<ImportedTrackBundle>()
+        val baseTime = System.currentTimeMillis()
+
+        val activities = activityRegex.findAll(raw).toList()
+        val blocks = if (activities.isNotEmpty()) {
+            activities.map { it.groupValues[1] to it.groupValues[2] }
+        } else {
+            listOf("" to raw)
+        }
+
+        blocks.forEachIndexed { idx, (attrs, body) ->
+            val sportAttr = Regex("""Sport\s*=\s*["']([^"']+)["']""", RegexOption.IGNORE_CASE).find(attrs)?.groupValues?.get(1)
+            val mode = when (sportAttr?.lowercase()) {
+                "running" -> TransportMode.RUNNING
+                "biking", "cycling" -> TransportMode.CYCLING
+                else -> TransportMode.UNKNOWN
+            }
+            val notes = extractTag(body, "Notes")?.let(::unescapeXml)?.takeIf { it.isNotBlank() }
+            val trackName = notes ?: if (blocks.size == 1) fallbackName else "$fallbackName #${idx + 1}"
+
+            val pts = mutableListOf<TrackPointEntity>()
+            for ((pIdx, tpMatch) in tpRegex.findAll(body).withIndex()) {
+                val tpBody = tpMatch.groupValues[1]
+                val lat = extractTag(tpBody, "LatitudeDegrees")?.toDoubleOrNull() ?: continue
+                val lon = extractTag(tpBody, "LongitudeDegrees")?.toDoubleOrNull() ?: continue
+                if (!isValidLatLon(lat, lon)) continue
+                val alt = extractTag(tpBody, "AltitudeMeters")?.toDoubleOrNull()?.takeIf { it.isFinite() } ?: 0.0
+                val ts = parseIsoOrEpoch(extractTag(tpBody, "Time")) ?: (baseTime + pIdx * 2_000L)
+                pts.add(
+                    TrackPointEntity(
+                        trackId = 0L,
+                        timestampMs = ts,
+                        latitude = lat,
+                        longitude = lon,
+                        altitudeM = alt,
+                        transportMode = mode,
+                        provider = "tcx"
+                    )
+                )
+            }
+            if (pts.isNotEmpty()) {
+                pts.sortBy { it.timestampMs }
+                val base = TrackEntity(
+                    name = trackName,
+                    startedAtMs = pts.first().timestampMs,
+                    transportMode = mode,
+                    importedSource = "TCX"
+                )
+                bundles.add(
+                    ImportedTrackBundle(
+                        TrackEditorEngine.recomputeTrackMetadata(base, pts, preserveManualMode = mode != TransportMode.UNKNOWN),
+                        pts
+                    )
+                )
+            }
+        }
+        return ImportResult("TCX", bundles)
+    }
+
+    /**
+     * Imports NMEA 0183 logs ($GPRMC/$GNRMC + $GPGGA/$GNGGA) into a VektorLog track.
+     */
+    fun importNmea0183(raw: String, fallbackName: String): ImportResult {
+        val pts = mutableListOf<TrackPointEntity>()
+        var lastAltM = 0.0
+        var lastSats = 0
+        var fallbackDate = LocalDate.now(ZoneOffset.UTC)
+        val baseTime = System.currentTimeMillis()
+
+        for (rawLine in raw.lineSequence()) {
+            val line = rawLine.trim()
+            if (!line.startsWith("$")) continue
+            val body = line.substring(1).substringBefore('*')
+            val fields = body.split(',')
+            if (fields.size < 10) continue
+            val sentence = fields[0].uppercase()
+
+            if (sentence.endsWith("GGA")) {
+                val alt = fields.getOrNull(9)?.toDoubleOrNull()
+                if (alt != null && alt.isFinite()) lastAltM = alt
+                val sats = fields.getOrNull(7)?.toIntOrNull()
+                if (sats != null && sats >= 0) lastSats = sats
+                // If the log only has GGA without RMC, we still keep alt/sats updated for RMC;
+                // also parse GGA-only points when no RMC precedes them
+                if (pts.isNotEmpty() && fields.getOrNull(1)?.take(6) != null) {
+                    val last = pts.last()
+                    pts[pts.lastIndex] = last.copy(altitudeM = lastAltM, satellitesUsed = lastSats)
+                }
+            } else if (sentence.endsWith("RMC")) {
+                if (fields.getOrNull(2)?.uppercase() != "A") continue
+                val lat = parseNmeaDegMin(fields.getOrNull(3), fields.getOrNull(4)) ?: continue
+                val lon = parseNmeaDegMin(fields.getOrNull(5), fields.getOrNull(6)) ?: continue
+                if (!isValidLatLon(lat, lon)) continue
+
+                val speedKnots = fields.getOrNull(7)?.toFloatOrNull() ?: 0f
+                val course = fields.getOrNull(8)?.toFloatOrNull() ?: 0f
+                val dateField = fields.getOrNull(9)
+                if (dateField != null && dateField.length == 6) {
+                    val dd = dateField.substring(0, 2).toIntOrNull()
+                    val mm = dateField.substring(2, 4).toIntOrNull()
+                    val yy = dateField.substring(4, 6).toIntOrNull()
+                    if (dd != null && mm != null && yy != null && mm in 1..12 && dd in 1..31) {
+                        runCatching { LocalDate.of(2000 + yy, mm, dd) }.getOrNull()?.let { fallbackDate = it }
+                    }
+                }
+                val timeField = fields.getOrNull(1)
+                val ts = if (timeField != null && timeField.length >= 6) {
+                    val hh = timeField.substring(0, 2).toIntOrNull() ?: 0
+                    val mi = timeField.substring(2, 4).toIntOrNull() ?: 0
+                    val ss = timeField.substring(4, 6).toIntOrNull() ?: 0
+                    runCatching {
+                        fallbackDate.atTime(hh.coerceIn(0, 23), mi.coerceIn(0, 59), ss.coerceIn(0, 59))
+                            .toInstant(ZoneOffset.UTC).toEpochMilli()
+                    }.getOrDefault(baseTime + pts.size * 1_000L)
+                } else {
+                    baseTime + pts.size * 1_000L
+                }
+
+                pts.add(
+                    TrackPointEntity(
+                        trackId = 0L,
+                        timestampMs = ts,
+                        latitude = lat,
+                        longitude = lon,
+                        altitudeM = lastAltM,
+                        speedMps = (speedKnots / 1.943844f).coerceAtLeast(0f),
+                        bearingDeg = course,
+                        satellitesUsed = lastSats,
+                        provider = "nmea"
+                    )
+                )
+            }
+        }
+
+        if (pts.isEmpty()) {
+            return ImportResult("NMEA", emptyList(), warnings = listOf("No valid NMEA RMC fixes found"))
+        }
+        pts.sortBy { it.timestampMs }
+        val base = TrackEntity(
+            name = fallbackName,
+            startedAtMs = pts.first().timestampMs,
+            importedSource = "NMEA"
+        )
+        return ImportResult(
+            sourceFormat = "NMEA",
+            tracks = listOf(ImportedTrackBundle(TrackEditorEngine.recomputeTrackMetadata(base, pts), pts))
+        )
+    }
+
+    private fun parseNmeaDegMin(raw: String?, hem: String?): Double? {
+        if (raw.isNullOrBlank() || hem.isNullOrBlank()) return null
+        val dot = raw.indexOf('.')
+        val degLen = if (dot >= 4) dot - 2 else return null
+        val deg = raw.substring(0, degLen).toDoubleOrNull() ?: return null
+        val min = raw.substring(degLen).toDoubleOrNull() ?: return null
+        val sign = if (hem.uppercase() == "S" || hem.uppercase() == "W") -1.0 else 1.0
+        return sign * (deg + min / 60.0)
     }
 
     private fun parseCoordArrayToPoints(

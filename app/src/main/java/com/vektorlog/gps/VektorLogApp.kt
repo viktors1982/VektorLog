@@ -9,6 +9,7 @@ import com.vektorlog.gps.service.TrackingWatchdogWorker
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
 
 class VektorLogContainer(app: Application) {
     val applicationScope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
@@ -34,5 +35,11 @@ class VektorLogApp : Application() {
         super.onCreate()
         container = VektorLogContainer(this)
         TrackingWatchdogWorker.schedule(this)
+        container.applicationScope.launch(Dispatchers.IO) {
+            val ghostId = container.settingsRepository.getCurrentSettings().activeGhostTrackId
+            if (ghostId > 0L) {
+                container.trackingRepository.loadGhostTrack(ghostId)
+            }
+        }
     }
 }

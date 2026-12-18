@@ -66,6 +66,8 @@ import com.vektorlog.gps.data.model.MapStyleMode
 import com.vektorlog.gps.data.model.PlaceCategory
 import com.vektorlog.gps.data.model.TrackColorMode
 import com.vektorlog.gps.data.prefs.VektorLogSettings
+import com.vektorlog.gps.domain.ExplorerTileEngine
+import com.vektorlog.gps.domain.ExplorerTileSummary
 import com.vektorlog.gps.domain.FogOfWarEngine
 import com.vektorlog.gps.domain.GeoMath
 import com.vektorlog.gps.domain.GeoPoint
@@ -96,6 +98,8 @@ fun MapScreen(
     val allTracks by repo.allTracksFlow.collectAsStateWithLifecycle(initialValue = emptyList())
     val waypoints by repo.allWaypointsFlow.collectAsStateWithLifecycle(initialValue = emptyList())
     val savedPlaces by repo.allPlacesFlow.collectAsStateWithLifecycle(initialValue = emptyList())
+    val ghostPoints by repo.ghostTrackPoints.collectAsStateWithLifecycle()
+    val ghostStatus by repo.ghostRouteStatus.collectAsStateWithLifecycle()
 
     var overlayMode by remember { mutableStateOf(MapOverlayMode.TRACKS) }
     var viewport by remember { mutableStateOf(MapViewportState(zoom = 13.5)) }
@@ -191,6 +195,16 @@ fun MapScreen(
         } else null
     }
 
+    val explorerTiles by produceState(
+        initialValue = null as ExplorerTileSummary?,
+        allPointCoords,
+        overlayMode
+    ) {
+        value = if (overlayMode == MapOverlayMode.EXPLORER_TILES) {
+            withContext(Dispatchers.Default) { ExplorerTileEngine.compute(allPointCoords) }
+        } else null
+    }
+
     // Playback animation ticker
     LaunchedEffect(playbackPlaying, playbackSpeedMult, playbackPoints.size) {
         if (playbackPlaying && playbackPoints.size >= 2) {
@@ -228,6 +242,9 @@ fun MapScreen(
             colorMode = settings.trackColorMode,
             heatmap = heatmap,
             fogStats = fogStats,
+            explorerTiles = explorerTiles,
+            ghostTrackPoints = ghostPoints,
+            ghostMarkerPosition = ghostStatus?.ghostPosition,
             waypoints = waypoints,
             savedPlaces = savedPlaces,
             currentLocation = if (telemetry.hasFix) GeoPoint(telemetry.latitude, telemetry.longitude) else null,
@@ -269,6 +286,11 @@ fun MapScreen(
                     selected = overlayMode == MapOverlayMode.FOG_OF_WAR,
                     onClick = { overlayMode = MapOverlayMode.FOG_OF_WAR },
                     label = { Text(stringResource(R.string.map_layer_fog), fontSize = 12.sp) }
+                )
+                FilterChip(
+                    selected = overlayMode == MapOverlayMode.EXPLORER_TILES,
+                    onClick = { overlayMode = MapOverlayMode.EXPLORER_TILES },
+                    label = { Text(stringResource(R.string.map_layer_explorer_tiles), fontSize = 12.sp) }
                 )
                 if (playbackPoints.size >= 2) {
                     FilterChip(
@@ -340,6 +362,25 @@ fun MapScreen(
                             rankLabel
                         ),
                         color = VektorColors.Emerald,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Bold,
+                        modifier = Modifier
+                            .background(Color(0xCC040A12), RoundedCornerShape(10.dp))
+                            .padding(horizontal = 10.dp, vertical = 5.dp)
+                    )
+                }
+            } else if (overlayMode == MapOverlayMode.EXPLORER_TILES) {
+                val tiles = explorerTiles
+                if (tiles != null) {
+                    Text(
+                        text = stringResource(
+                            R.string.map_tiles_summary_fmt,
+                            tiles.totalTilesZ14,
+                            tiles.maxSquareSize,
+                            tiles.maxClusterSize,
+                            tiles.squadratinhosZ17
+                        ),
+                        color = VektorColors.Amber,
                         fontSize = 12.sp,
                         fontWeight = FontWeight.Bold,
                         modifier = Modifier

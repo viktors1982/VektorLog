@@ -42,9 +42,12 @@ import com.vektorlog.gps.data.model.WaypointCategory
 import com.vektorlog.gps.data.prefs.VektorLogSettings
 import com.vektorlog.gps.domain.ActivityModeClassifier
 import com.vektorlog.gps.domain.BarometerAltitudeEngine
+import com.vektorlog.gps.domain.BiomechanicsAnalyticsEngine
 import com.vektorlog.gps.domain.FilterConfig
 import com.vektorlog.gps.domain.FilterDecision
 import com.vektorlog.gps.domain.GeofenceEngine
+import com.vektorlog.gps.domain.GhostRouteEngine
+import com.vektorlog.gps.domain.GnssGeometryEngine
 import com.vektorlog.gps.domain.RawGpsFix
 import com.vektorlog.gps.domain.RejectionReason
 import com.vektorlog.gps.domain.TrackAnalyticsEngine
@@ -82,6 +85,7 @@ class LocationTrackerService : LifecycleService(), LocationListenerCompat, Senso
     private lateinit var sensorManager: SensorManager
     private lateinit var notificationManager: NotificationManager
     private lateinit var floatingHud: FloatingTrackHudOverlay
+    private lateinit var audioCueCoach: AudioCueCoach
 
     private val stateMutex = Mutex()
     private val pointFilter = TrackPointFilter()
@@ -120,6 +124,9 @@ class LocationTrackerService : LifecycleService(), LocationListenerCompat, Senso
     @Volatile
     private var lastNotificationRefreshMs: Long = 0L
     private var lastWidgetPushMs: Long = 0L
+    private var lastAnnouncedSplitDistanceM: Double = 0.0
+    private var lastAnnouncedSplitTimeMs: Long = 0L
+    private var lastOffRouteAlertMs: Long = 0L
 
     override fun attachBaseContext(newBase: Context) {
         super.attachBaseContext(AppLocaleManager.wrapContext(newBase))
@@ -185,6 +192,8 @@ class LocationTrackerService : LifecycleService(), LocationListenerCompat, Senso
                 else -> "D"
             }
 
+            val dop = GnssGeometryEngine.computeDop(list)
+
             repository.updateGnssSnapshot(
                 GnssSnapshot(
                     satellites = list,
@@ -193,6 +202,9 @@ class LocationTrackerService : LifecycleService(), LocationListenerCompat, Senso
                     avgCn0DbHz = avgCn0,
                     l5DualBandCount = l5Count,
                     ttffMs = repository.gnssSnapshot.value.ttffMs,
+                    hdop = if (dop.isValid) dop.hdop else null,
+                    vdop = if (dop.isValid) dop.vdop else null,
+                    pdop = if (dop.isValid) dop.pdop else null,
                     qualityGrade = grade,
                     updatedAtMs = System.currentTimeMillis()
                 )
@@ -206,6 +218,7 @@ class LocationTrackerService : LifecycleService(), LocationListenerCompat, Senso
         sensorManager = getSystemService(Context.SENSOR_SERVICE) as SensorManager
         notificationManager = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
         floatingHud = FloatingTrackHudOverlay(this)
+        audioCueCoach = AudioCueCoach(this)
 
         createNotificationChannels()
         repository.setServiceRunning(true)
@@ -217,6 +230,9 @@ class LocationTrackerService : LifecycleService(), LocationListenerCompat, Senso
                     settings.customMinDistanceM != currentSettings.customMinDistanceM
                 val unitsChanged = settings.unitSystem != currentSettings.unitSystem
                 currentSettings = settings
+                if (settings.audioSplitCuesEnabled) {
+                    audioCueCoach.ensureInitialized()
+                }
                 syncFloatingHud(settings)
                 if (profileChanged && (locationRegistered || activeTrack != null)) {
                     currentIntervalMs = settings.effectiveIntervalMs()
@@ -304,6 +320,7 @@ class LocationTrackerService : LifecycleService(), LocationListenerCompat, Senso
             }
             ACTION_REFRESH_LOCALE -> {
                 createNotificationChannels()
+                audioCueCoach.applyCurrentLocale()
                 if (activeTrack == null && !isForegroundStarted) {
                     stopSelfSafely()
                     return START_NOT_STICKY
@@ -370,6 +387,9 @@ class LocationTrackerService : LifecycleService(), LocationListenerCompat, Senso
                 trackLossM = analytics.elevationLossM
                 trackMaxSpeedMps = analytics.maxSpeedMps
                 trackPointCount = pts.size
+                lastAnnouncedSplitDistanceM = analytics.distanceMeters
+                lastAnnouncedSplitTimeMs = pts.lastOrNull()?.timestampMs ?: track.startedAtMs
+                lastOffRouteAlertMs = 0L
                 startLat = track.startLat ?: pts.firstOrNull()?.latitude
                 startLon = track.startLon ?: pts.firstOrNull()?.longitude
                 startAlt = pts.firstOrNull()?.altitudeM
@@ -443,6 +463,9 @@ class LocationTrackerService : LifecycleService(), LocationListenerCompat, Senso
                 trackLossM = 0.0
                 trackMaxSpeedMps = 0f
                 trackPointCount = 0
+                lastAnnouncedSplitDistanceM = 0.0
+                lastAnnouncedSplitTimeMs = System.currentTimeMillis()
+                lastOffRouteAlertMs = 0L
                 lastFixTimeMs = 0L
                 lastGpsFixTimeMs = 0L
                 lastMetadataFlushMs = 0L
@@ -837,6 +860,9 @@ class LocationTrackerService : LifecycleService(), LocationListenerCompat, Senso
             trackLossM = 0.0
             trackMaxSpeedMps = 0f
             trackPointCount = 0
+            lastAnnouncedSplitDistanceM = 0.0
+            lastAnnouncedSplitTimeMs = fix.timestampMs
+            lastOffRouteAlertMs = 0L
             lastFixTimeMs = 0L
             lastGpsFixTimeMs = 0L
             lastMetadataFlushMs = 0L
@@ -945,6 +971,7 @@ class LocationTrackerService : LifecycleService(), LocationListenerCompat, Senso
         trackPointCount++
 
         val mode = ActivityModeClassifier.classifyInstant(accepted.speedMps, elevDelta.fusedAltitudeM)
+        val gapSpeedMps = BiomechanicsAnalyticsEngine.gradeAdjustedSpeedMps(accepted.speedMps, elevDelta.gradePercent)
 
         val pointEntity = TrackPointEntity(
             trackId = track.id,
@@ -987,6 +1014,7 @@ class LocationTrackerService : LifecycleService(), LocationListenerCompat, Senso
             accuracyM = fix.accuracyM,
             verticalAccuracyM = fix.verticalAccuracyM,
             gradePercent = elevDelta.gradePercent,
+            gradeAdjustedSpeedMps = gapSpeedMps,
             transportMode = mode,
             provider = fix.provider,
             batteryPercent = batteryPct,
@@ -1011,6 +1039,55 @@ class LocationTrackerService : LifecycleService(), LocationListenerCompat, Senso
             timestampMs = fix.timestampMs
         )
         repository.updateLiveTelemetry(liveTelemetry)
+
+        // Evaluate Active Ghost / Reference Route & Off-Route Guard
+        val ghostTrack = repository.ghostTrack.value
+        val ghostPoints = repository.ghostTrackPoints.value
+        if (ghostTrack != null && ghostPoints.size >= 2) {
+            val ghostStatus = GhostRouteEngine.evaluate(
+                ghostTrackId = ghostTrack.id,
+                ghostTrackName = ghostTrack.name,
+                referencePoints = ghostPoints,
+                currentLat = accepted.latitude,
+                currentLon = accepted.longitude,
+                currentElapsedMs = totalDur,
+                offRouteThresholdM = settings.offRouteAlertMeters.toDouble()
+            )
+            repository.updateGhostRouteStatus(ghostStatus)
+            if (ghostStatus != null && ghostStatus.isOffRoute && settings.offRouteAlertEnabled &&
+                fix.timestampMs - lastOffRouteAlertMs >= 45_000L
+            ) {
+                lastOffRouteAlertMs = fix.timestampMs
+                val distFormatted = FormatUtils.formatDistance(ghostStatus.offRouteDistanceM, settings.unitSystem)
+                postAlertNotification(
+                    title = localizedString(R.string.notif_off_route_title),
+                    body = localizedString(R.string.notif_off_route_body, distFormatted, ghostTrack.name)
+                )
+                if (settings.audioSplitCuesEnabled) {
+                    audioCueCoach.announceOffRoute(ghostStatus.offRouteDistanceM, settings.unitSystem)
+                }
+            }
+        } else if (repository.ghostRouteStatus.value != null) {
+            repository.updateGhostRouteStatus(null)
+        }
+
+        // Trigger Hands-Free TTS Audio Split Cues on distance milestones
+        if (settings.audioSplitCuesEnabled && settings.audioSplitIntervalMeters >= 250) {
+            val stepM = settings.audioSplitIntervalMeters.toDouble()
+            val deltaFromLastSplit = trackDistanceM - lastAnnouncedSplitDistanceM
+            if (deltaFromLastSplit >= stepM) {
+                val splitElapsedSec = ((fix.timestampMs - lastAnnouncedSplitTimeMs) / 1000.0).coerceAtLeast(1.0)
+                val splitSpeed = (deltaFromLastSplit / splitElapsedSec).toFloat()
+                lastAnnouncedSplitDistanceM = kotlin.math.floor(trackDistanceM / stepM) * stepM
+                lastAnnouncedSplitTimeMs = fix.timestampMs
+                audioCueCoach.announceSplit(
+                    distanceMeters = lastAnnouncedSplitDistanceM,
+                    splitSpeedMps = splitSpeed,
+                    elevationGainM = trackGainM,
+                    unitSystem = settings.unitSystem
+                )
+            }
+        }
 
         // Evaluate Saved Places Geofences
         val places = repository.getAllPlaces()
@@ -1248,6 +1325,7 @@ class LocationTrackerService : LifecycleService(), LocationListenerCompat, Senso
         unregisterLocationUpdates()
         unregisterGnssCallback()
         floatingHud.hide()
+        audioCueCoach.shutdown()
         isForegroundStarted = false
         repository.setServiceRunning(false)
         super.onDestroy()

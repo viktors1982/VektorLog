@@ -2,6 +2,7 @@ package com.vektorlog.gps.ui.timeline
 
 import android.content.Intent
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -21,9 +22,14 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Build
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.EmojiEvents
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Route
 import androidx.compose.material.icons.filled.Share
+import androidx.compose.material.icons.filled.Speed
+import androidx.compose.material.icons.filled.Terrain
+import androidx.compose.material.icons.filled.VerifiedUser
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
@@ -48,6 +54,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
@@ -68,11 +75,30 @@ import com.vektorlog.gps.VektorLogContainer
 import com.vektorlog.gps.data.model.TrackColorMode
 import com.vektorlog.gps.data.model.TransportMode
 import com.vektorlog.gps.data.prefs.VektorLogSettings
+import com.vektorlog.gps.domain.AutoLapEngine
+import com.vektorlog.gps.domain.AutoLapResult
+import com.vektorlog.gps.domain.BestEffortsEngine
+import com.vektorlog.gps.domain.BestEffortsResult
+import com.vektorlog.gps.domain.BiomechanicsAnalyticsEngine
+import com.vektorlog.gps.domain.BiomechanicsSummary
+import com.vektorlog.gps.domain.CarbonMobilityEngine
+import com.vektorlog.gps.domain.ClimbAnalysisResult
+import com.vektorlog.gps.domain.ClimbDetectionEngine
 import com.vektorlog.gps.domain.GeoMath
 import com.vektorlog.gps.domain.GeoPoint
+import com.vektorlog.gps.domain.GnssGeometryEngine
+import com.vektorlog.gps.domain.KinematicDynamicsEngine
+import com.vektorlog.gps.domain.KinematicDynamicsSummary
+import com.vektorlog.gps.domain.PacingAnalysis
+import com.vektorlog.gps.domain.PacingAndZonesEngine
+import com.vektorlog.gps.domain.RouteMatchSummary
+import com.vektorlog.gps.domain.RouteSimilarityEngine
 import com.vektorlog.gps.domain.TrackAnalyticsEngine
+import com.vektorlog.gps.domain.TrackQualityAudit
+import com.vektorlog.gps.ui.components.FrictionCircleChart
 import com.vektorlog.gps.ui.components.GradeDistributionBar
 import com.vektorlog.gps.ui.components.MapViewportState
+import com.vektorlog.gps.ui.components.SpeedZonesBarChart
 import com.vektorlog.gps.ui.components.TelemetryLineChart
 import com.vektorlog.gps.ui.components.VektorMapCanvas
 import com.vektorlog.gps.ui.labelRes
@@ -84,13 +110,15 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
+import java.util.Locale
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun TrackDetailScreen(
     container: VektorLogContainer,
     trackId: Long,
-    onBack: () -> Unit
+    onBack: () -> Unit,
+    onOpenTrack: (Long) -> Unit = {}
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -101,9 +129,66 @@ fun TrackDetailScreen(
     val track by remember(trackId) { repo.observeTrack(trackId) }.collectAsStateWithLifecycle(initialValue = null)
     val points by remember(trackId) { repo.observePointsForTrack(trackId) }.collectAsStateWithLifecycle(initialValue = emptyList())
     val waypoints by remember(trackId) { repo.observeWaypointsForTrack(trackId) }.collectAsStateWithLifecycle(initialValue = emptyList())
+    val allTracks by repo.allTracksFlow.collectAsStateWithLifecycle(initialValue = emptyList())
+    val allPointCoords by repo.allPointCoordsFlow.collectAsStateWithLifecycle(initialValue = emptyList())
+    val activeGhost by repo.ghostTrack.collectAsStateWithLifecycle()
 
     val analytics = remember(track, points, settings.unitSystem) {
         TrackAnalyticsEngine.analyzeTrack(track, points, settings.unitSystem)
+    }
+
+    val biomechanics by produceState<BiomechanicsSummary?>(initialValue = null, track, points) {
+        value = if (points.size >= 2) {
+            withContext(Dispatchers.Default) {
+                BiomechanicsAnalyticsEngine.analyze(points, track?.transportMode ?: TransportMode.UNKNOWN)
+            }
+        } else null
+    }
+    val climbAnalysis by produceState<ClimbAnalysisResult?>(initialValue = null, points) {
+        value = if (points.size >= 4) {
+            withContext(Dispatchers.Default) { ClimbDetectionEngine.detectClimbs(points) }
+        } else null
+    }
+    val bestEfforts by produceState<BestEffortsResult?>(initialValue = null, track, points) {
+        value = if (points.size >= 2) {
+            withContext(Dispatchers.Default) {
+                BestEffortsEngine.analyzeTrack(points, trackId, track?.name ?: "")
+            }
+        } else null
+    }
+    val pacingAnalysis by produceState<PacingAnalysis?>(initialValue = null, track, points, analytics.splits) {
+        value = if (points.size >= 2) {
+            withContext(Dispatchers.Default) {
+                PacingAndZonesEngine.analyze(points, track?.transportMode ?: TransportMode.UNKNOWN, analytics.splits)
+            }
+        } else null
+    }
+    val kinematics by produceState<KinematicDynamicsSummary?>(initialValue = null, points) {
+        value = if (points.size >= 3) {
+            withContext(Dispatchers.Default) { KinematicDynamicsEngine.analyze(points) }
+        } else null
+    }
+    val autoLaps by produceState<AutoLapResult?>(initialValue = null, points) {
+        value = if (points.size >= 6) {
+            withContext(Dispatchers.Default) { AutoLapEngine.detectLaps(points) }
+        } else null
+    }
+    val qualityAudit by produceState<TrackQualityAudit?>(initialValue = null, points) {
+        value = if (points.size >= 2) {
+            withContext(Dispatchers.Default) { GnssGeometryEngine.auditTrack(points) }
+        } else null
+    }
+    val routeMatches by produceState<RouteMatchSummary?>(initialValue = null, track, points, allTracks, allPointCoords) {
+        val t = track
+        value = if (t != null && points.size >= 4 && allTracks.size >= 2) {
+            withContext(Dispatchers.Default) {
+                val coordsByTrack = allPointCoords.groupBy { it.trackId }
+                RouteSimilarityEngine.findMatchedRoutes(t, points, allTracks, coordsByTrack)
+            }
+        } else null
+    }
+    val carbonMetrics = remember(analytics.distanceMeters, track?.transportMode) {
+        CarbonMobilityEngine.computeTrack(analytics.distanceMeters, track?.transportMode ?: TransportMode.UNKNOWN)
     }
 
     var viewport by remember { mutableStateOf(MapViewportState()) }
@@ -351,6 +436,461 @@ fun TrackDetailScreen(
                         Spacer(Modifier.height(4.dp))
                         Text(stringResource(R.string.track_grade_distribution), fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         GradeDistributionBar(analytics.gradeDistribution)
+                        if (points.size >= 2) {
+                            Spacer(Modifier.height(4.dp))
+                            val isCurrentGhost = activeGhost?.id == trackId
+                            OutlinedButton(
+                                onClick = {
+                                    scope.launch {
+                                        if (isCurrentGhost) {
+                                            repo.loadGhostTrack(null)
+                                            snackbarHostState.showSnackbar(
+                                                context.getString(R.string.track_ghost_cleared_snackbar)
+                                            )
+                                        } else {
+                                            repo.loadGhostTrack(trackId)
+                                            snackbarHostState.showSnackbar(
+                                                context.getString(
+                                                    R.string.track_ghost_loaded_snackbar,
+                                                    track?.name ?: ""
+                                                )
+                                            )
+                                        }
+                                    }
+                                },
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Icon(
+                                    Icons.Default.Route,
+                                    contentDescription = null,
+                                    tint = if (isCurrentGhost) VektorColors.Emerald else VektorColors.Violet
+                                )
+                                Spacer(Modifier.width(6.dp))
+                                Text(
+                                    text = if (isCurrentGhost) {
+                                        stringResource(R.string.track_ghost_active_btn)
+                                    } else {
+                                        stringResource(R.string.track_follow_ghost)
+                                    },
+                                    fontSize = 12.sp
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Endurance Biomechanics, Mountain Profile & Carbon Footprint Card
+            biomechanics?.let { bio ->
+                item {
+                    Card(
+                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+                        shape = RoundedCornerShape(16.dp)
+                    ) {
+                        Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Text(stringResource(R.string.track_bio_title), fontWeight = FontWeight.Bold, color = VektorColors.Emerald)
+                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                                StatCol(stringResource(R.string.track_bio_gap), FormatUtils.formatPace(bio.avgGradeAdjustedSpeedMps, settings.unitSystem))
+                                StatCol(stringResource(R.string.track_bio_calories), "${bio.estimatedCaloriesKcal} kcal")
+                                StatCol(stringResource(R.string.track_bio_effort), String.format(Locale.US, "×%.2f", bio.metabolicEffortMultiplier))
+                            }
+                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                                StatCol(stringResource(R.string.track_bio_flat_equiv), FormatUtils.formatDistance(bio.flatEquivalentDistanceM, settings.unitSystem))
+                                StatCol(stringResource(R.string.track_bio_tobler_eta), FormatUtils.formatDurationCompact(bio.toblerExpectedDurationMs))
+                                StatCol(stringResource(R.string.track_bio_difficulty), stringResource(bio.trailDifficulty.labelRes()))
+                            }
+                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                                StatCol(
+                                    stringResource(R.string.track_bio_co2_emitted),
+                                    String.format(Locale.US, "%.2f kg", carbonMetrics.emittedCo2Kg)
+                                )
+                                StatCol(
+                                    stringResource(R.string.track_bio_co2_saved),
+                                    String.format(Locale.US, "%.2f kg", carbonMetrics.savedVsCarCo2Kg)
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Categorized Climbs (Fiets Index HC / Cat 1..5 & VAM)
+            climbAnalysis?.takeIf { it.climbs.isNotEmpty() }?.let { ca ->
+                item {
+                    Card(
+                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
+                        border = BorderStroke(1.dp, VektorColors.Amber.copy(alpha = 0.55f)),
+                        shape = RoundedCornerShape(16.dp)
+                    ) {
+                        Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Icon(Icons.Default.Terrain, contentDescription = null, tint = VektorColors.Amber)
+                                    Spacer(Modifier.width(6.dp))
+                                    Text(stringResource(R.string.track_climbs_title), fontWeight = FontWeight.Bold)
+                                }
+                            }
+                            Text(
+                                text = stringResource(
+                                    R.string.track_climbs_peak_vam_fmt,
+                                    ca.peakVamMetersPerHour.toInt(),
+                                    ca.hardestFietsIndex
+                                ),
+                                fontSize = 11.sp,
+                                color = VektorColors.Amber
+                            )
+                            ca.climbs.take(8).forEach { cl ->
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clickable {
+                                            playbackIdx = cl.startPointIndex.coerceIn(0, points.lastIndex)
+                                            val pt = points[playbackIdx]
+                                            viewport = viewport.copy(centerLat = pt.latitude, centerLon = pt.longitude)
+                                        }
+                                        .padding(vertical = 3.dp),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Column(Modifier.weight(1f)) {
+                                        Text(
+                                            text = "${cl.category.badge} • " + stringResource(
+                                                R.string.track_climb_row_fmt,
+                                                FormatUtils.formatDistance(cl.distanceMeters, settings.unitSystem),
+                                                FormatUtils.formatAltitude(cl.elevationGainM, settings.unitSystem),
+                                                cl.avgGradePercent,
+                                                cl.maxGradePercent
+                                            ),
+                                            fontSize = 12.sp,
+                                            fontWeight = FontWeight.SemiBold
+                                        )
+                                        Text(
+                                            text = stringResource(
+                                                R.string.track_climb_vam_fi_fmt,
+                                                cl.vamMetersPerHour.toInt(),
+                                                cl.fietsIndex
+                                            ),
+                                            fontSize = 11.sp,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Sliding-Window Best Efforts & Speed-Duration Peak Curve
+            bestEfforts?.takeIf { it.distanceEfforts.isNotEmpty() || it.speedDurationCurve.isNotEmpty() }?.let { be ->
+                item {
+                    Card(
+                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+                        shape = RoundedCornerShape(16.dp)
+                    ) {
+                        Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Icon(Icons.Default.EmojiEvents, contentDescription = null, tint = VektorColors.Amber)
+                                Spacer(Modifier.width(6.dp))
+                                Text(stringResource(R.string.track_efforts_title), fontWeight = FontWeight.Bold)
+                            }
+                            be.distanceEfforts.forEach { ef ->
+                                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                                    Text(ef.label, fontWeight = FontWeight.Bold, color = VektorColors.Cyan, fontSize = 12.sp)
+                                    Text(FormatUtils.formatDuration(ef.elapsedMs), fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                                    Text(FormatUtils.formatPace(ef.avgSpeedMps, settings.unitSystem), fontSize = 12.sp, color = VektorColors.Emerald)
+                                    Text(FormatUtils.formatSpeed(ef.avgSpeedMps, settings.unitSystem), fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                }
+                            }
+                            if (be.speedDurationCurve.isNotEmpty()) {
+                                Spacer(Modifier.height(4.dp))
+                                Text(
+                                    text = stringResource(R.string.track_efforts_sdc_label),
+                                    fontSize = 11.sp,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .horizontalScroll(rememberScrollState()),
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                ) {
+                                    be.speedDurationCurve.forEach { pt ->
+                                        Column {
+                                            Text(pt.label, fontSize = 10.sp, color = VektorColors.Amber, fontWeight = FontWeight.Bold)
+                                            Text(FormatUtils.formatSpeed(pt.peakAvgSpeedMps, settings.unitSystem), fontSize = 11.sp)
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Speed/Pace Zones (Z1-Z5) & Negative/Positive Split Pacing Analysis
+            pacingAnalysis?.let { pa ->
+                item {
+                    Card(
+                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+                        shape = RoundedCornerShape(16.dp)
+                    ) {
+                        Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(stringResource(R.string.track_pacing_title), fontWeight = FontWeight.Bold)
+                                Text(
+                                    text = stringResource(pa.strategy.labelRes()),
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = VektorColors.Cyan
+                                )
+                            }
+                            Text(
+                                text = stringResource(
+                                    R.string.track_pacing_consistency_fmt,
+                                    pa.pacingConsistencyScore,
+                                    pa.fadePercent
+                                ),
+                                fontSize = 11.sp,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            SpeedZonesBarChart(zones = pa.zones)
+                        }
+                    }
+                }
+            }
+
+            // Kinematics, G-G Friction Circle & Eco-Driving Smoothness Score
+            kinematics?.let { kin ->
+                item {
+                    Card(
+                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+                        shape = RoundedCornerShape(16.dp)
+                    ) {
+                        Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Icon(Icons.Default.Speed, contentDescription = null, tint = VektorColors.Cyan)
+                                    Spacer(Modifier.width(6.dp))
+                                    Text(stringResource(R.string.track_kinematics_title), fontWeight = FontWeight.Bold)
+                                }
+                                Text(
+                                    text = stringResource(R.string.track_kinematics_score_fmt, kin.ecoSmoothnessScore),
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = if (kin.ecoSmoothnessScore >= 75) VektorColors.Emerald else VektorColors.Amber
+                                )
+                            }
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                FrictionCircleChart(samples = kin.ggSamples)
+                                Spacer(Modifier.width(12.dp))
+                                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                                    Text(
+                                        text = stringResource(
+                                            R.string.track_kinematics_peaks_fmt,
+                                            kin.peakAccelerationG,
+                                            kin.peakBrakingG,
+                                            kin.peakLateralG
+                                        ),
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.SemiBold
+                                    )
+                                    Text(
+                                        text = stringResource(
+                                            R.string.track_kinematics_events_fmt,
+                                            kin.harshAccelCount,
+                                            kin.harshBrakeCount,
+                                            kin.sharpCornerCount,
+                                            kin.positiveKineticEnergyMps2
+                                        ),
+                                        fontSize = 11.sp,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Automatic Circuit / Loop Laps Card
+            autoLaps?.takeIf { it.laps.isNotEmpty() }?.let { lapRes ->
+                item {
+                    Card(
+                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
+                        border = BorderStroke(1.dp, VektorColors.Cyan.copy(alpha = 0.5f)),
+                        shape = RoundedCornerShape(16.dp)
+                    ) {
+                        Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                                Text(stringResource(R.string.track_laps_title), fontWeight = FontWeight.Bold)
+                                Text(
+                                    text = stringResource(R.string.track_laps_summary_fmt, lapRes.laps.size, lapRes.lapConsistencyPct),
+                                    fontSize = 11.sp,
+                                    color = VektorColors.Cyan
+                                )
+                            }
+                            lapRes.laps.take(15).forEach { lap ->
+                                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                                    Text(
+                                        text = stringResource(
+                                            R.string.track_lap_row_fmt,
+                                            lap.lapNumber,
+                                            FormatUtils.formatDistance(lap.distanceMeters, settings.unitSystem),
+                                            FormatUtils.formatDuration(lap.durationMs),
+                                            FormatUtils.formatSpeed(lap.avgSpeedMps, settings.unitSystem)
+                                        ),
+                                        fontSize = 12.sp,
+                                        color = if (lap.isFastestLap) VektorColors.Emerald else MaterialTheme.colorScheme.onSurface
+                                    )
+                                    if (lap.isFastestLap) {
+                                        Text(
+                                            text = stringResource(R.string.track_lap_fastest_badge),
+                                            fontSize = 10.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            color = VektorColors.Emerald
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Discrete Fréchet Matched Routes & Personal Segment PRs
+            routeMatches?.let { rm ->
+                item {
+                    Card(
+                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
+                        border = BorderStroke(1.dp, VektorColors.Violet.copy(alpha = 0.55f)),
+                        shape = RoundedCornerShape(16.dp)
+                    ) {
+                        Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                                Text(stringResource(R.string.track_matches_title), fontWeight = FontWeight.Bold)
+                                Text(
+                                    text = if (rm.isPersonalBest) {
+                                        stringResource(R.string.track_matches_pr_badge)
+                                    } else {
+                                        stringResource(R.string.track_matches_rank_fmt, rm.currentTrackRank, rm.totalMatchedEfforts)
+                                    },
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = if (rm.isPersonalBest) VektorColors.Amber else VektorColors.Violet
+                                )
+                            }
+                            rm.matchedEfforts.take(6).forEach { m ->
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clickable { onOpenTrack(m.trackId) }
+                                        .padding(vertical = 2.dp),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Column(Modifier.weight(1f)) {
+                                        Text(
+                                            text = "#${m.rank} ${m.trackName}" + if (m.isReversedDirection) {
+                                                " (${stringResource(R.string.track_matches_reversed)})"
+                                            } else "",
+                                            fontSize = 12.sp,
+                                            fontWeight = if (m.trackId == trackId) FontWeight.Bold else FontWeight.Normal,
+                                            color = if (m.trackId == trackId) VektorColors.Cyan else MaterialTheme.colorScheme.onSurface,
+                                            maxLines = 1
+                                        )
+                                        Text(
+                                            text = if (m.rank == 1) {
+                                                "${FormatUtils.formatDuration(m.durationMs)} • ${FormatUtils.formatSpeed(m.avgSpeedMps, settings.unitSystem)}"
+                                            } else {
+                                                stringResource(
+                                                    R.string.track_matches_delta_fmt,
+                                                    FormatUtils.formatDurationCompact(m.deltaFromPrMs),
+                                                    m.similarityPercent
+                                                )
+                                            },
+                                            fontSize = 11.sp,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                    Text(
+                                        text = FormatUtils.formatDateTime(m.startedAtMs).take(10),
+                                        fontSize = 10.sp,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // GNSS Signal Integrity & Multipath Quality Audit Card
+            qualityAudit?.let { qa ->
+                item {
+                    Card(
+                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+                        shape = RoundedCornerShape(16.dp)
+                    ) {
+                        Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Icon(Icons.Default.VerifiedUser, contentDescription = null, tint = VektorColors.Emerald)
+                                    Spacer(Modifier.width(6.dp))
+                                    Text(stringResource(R.string.track_audit_title), fontWeight = FontWeight.Bold)
+                                }
+                                Text(
+                                    text = stringResource(R.string.track_audit_grade_fmt, qa.grade, qa.integrityScore),
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = if (qa.integrityScore >= 80) VektorColors.Emerald else VektorColors.Amber
+                                )
+                            }
+                            Text(
+                                text = stringResource(
+                                    R.string.track_audit_acc_fmt,
+                                    qa.meanAccuracyM,
+                                    qa.p95AccuracyM,
+                                    qa.avgSatellites
+                                ),
+                                fontSize = 12.sp
+                            )
+                            Text(
+                                text = stringResource(
+                                    R.string.track_audit_meta_fmt,
+                                    qa.medianIntervalSec,
+                                    qa.suspectedMultipathSpikes,
+                                    qa.signalGaps.size
+                                ),
+                                fontSize = 11.sp,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
                     }
                 }
             }
@@ -442,6 +982,29 @@ fun TrackDetailScreen(
                                 }
                             }
                         }
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            OutlinedButton(
+                                onClick = { shareExportFile("TCX") },
+                                modifier = Modifier.weight(1f),
+                                contentPadding = PaddingValues(horizontal = 4.dp, vertical = 6.dp)
+                            ) {
+                                Text("TCX", fontSize = 11.sp)
+                            }
+                            OutlinedButton(
+                                onClick = { shareExportFile("NMEA") },
+                                modifier = Modifier.weight(1f),
+                                contentPadding = PaddingValues(horizontal = 4.dp, vertical = 6.dp)
+                            ) {
+                                Text("NMEA", fontSize = 11.sp)
+                            }
+                            OutlinedButton(
+                                onClick = { shareExportFile("REPORT") },
+                                modifier = Modifier.weight(1f),
+                                contentPadding = PaddingValues(horizontal = 4.dp, vertical = 6.dp)
+                            ) {
+                                Text(stringResource(R.string.track_export_report), fontSize = 11.sp)
+                            }
+                        }
                         Button(
                             onClick = { shareOledCard() },
                             modifier = Modifier.fillMaxWidth()
@@ -492,6 +1055,56 @@ fun TrackDetailScreen(
                             modifier = Modifier.fillMaxWidth()
                         ) {
                             Text(stringResource(R.string.track_toolkit_outliers))
+                        }
+                        OutlinedButton(
+                            onClick = {
+                                scope.launch {
+                                    val ok = withContext(Dispatchers.Default) { repo.smoothTrackRts(trackId) }
+                                    if (ok) {
+                                        snackbarHostState.showSnackbar(
+                                            context.getString(R.string.track_snackbar_rts_done)
+                                        )
+                                    }
+                                }
+                            },
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text(stringResource(R.string.track_toolkit_rts))
+                        }
+                        OutlinedButton(
+                            onClick = {
+                                scope.launch {
+                                    val ok = withContext(Dispatchers.Default) { repo.smoothTrackElevation(trackId) }
+                                    if (ok) {
+                                        snackbarHostState.showSnackbar(
+                                            context.getString(R.string.track_snackbar_elev_done)
+                                        )
+                                    }
+                                }
+                            },
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text(stringResource(R.string.track_toolkit_elev_smooth))
+                        }
+                        OutlinedButton(
+                            onClick = {
+                                scope.launch {
+                                    val inserted = withContext(Dispatchers.Default) { repo.repairTrackSignalGaps(trackId) }
+                                    val msg = if (inserted > 0) {
+                                        context.resources.getQuantityString(
+                                            R.plurals.track_snackbar_gaps_repaired,
+                                            inserted,
+                                            inserted
+                                        )
+                                    } else {
+                                        context.getString(R.string.track_snackbar_no_gaps)
+                                    }
+                                    snackbarHostState.showSnackbar(msg)
+                                }
+                            },
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text(stringResource(R.string.track_toolkit_repair_gaps))
                         }
                         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             OutlinedButton(

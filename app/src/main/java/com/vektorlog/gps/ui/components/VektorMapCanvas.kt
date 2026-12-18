@@ -23,6 +23,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.asImageBitmap
@@ -40,6 +41,7 @@ import com.vektorlog.gps.data.model.MapOverlayMode
 import com.vektorlog.gps.data.model.MapStyleMode
 import com.vektorlog.gps.data.model.TrackColorMode
 import com.vektorlog.gps.data.model.UnitSystem
+import com.vektorlog.gps.domain.ExplorerTileSummary
 import com.vektorlog.gps.domain.FogOfWarStats
 import com.vektorlog.gps.domain.GeoMath
 import com.vektorlog.gps.domain.GeoPoint
@@ -88,6 +90,9 @@ fun VektorMapCanvas(
     colorMode: TrackColorMode = TrackColorMode.SPEED,
     heatmap: HeatmapResult? = null,
     fogStats: FogOfWarStats? = null,
+    explorerTiles: ExplorerTileSummary? = null,
+    ghostTrackPoints: List<TrackPointEntity> = emptyList(),
+    ghostMarkerPosition: GeoPoint? = null,
     waypoints: List<WaypointEntity> = emptyList(),
     savedPlaces: List<SavedPlaceEntity> = emptyList(),
     showWaypoints: Boolean = true,
@@ -420,6 +425,91 @@ fun VektorMapCanvas(
                         }
                     }
                 }
+
+                MapOverlayMode.EXPLORER_TILES -> {
+                    val tileData = explorerTiles
+                    if (tileData != null && tileData.tiles.isNotEmpty()) {
+                        val gridDim = 1 shl tileData.tileZoom
+                        val tilePx = (worldPx / gridDim.toDouble()).toFloat()
+                        for (tile in tileData.tiles) {
+                            val topLeft = normToScreen(tile.x / gridDim.toDouble(), tile.y / gridDim.toDouble())
+                            if (topLeft.x + tilePx < -4f || topLeft.x > w + 4f || topLeft.y + tilePx < -4f || topLeft.y > h + 4f) {
+                                continue
+                            }
+                            val fill = when {
+                                tile.inMaxSquare -> VektorColors.Amber.copy(alpha = 0.34f)
+                                tile.inMaxCluster -> VektorColors.Emerald.copy(alpha = 0.24f)
+                                else -> VektorColors.Cyan.copy(alpha = 0.16f)
+                            }
+                            val stroke = when {
+                                tile.inMaxSquare -> VektorColors.Amber.copy(alpha = 0.90f)
+                                tile.inMaxCluster -> VektorColors.Emerald.copy(alpha = 0.65f)
+                                else -> VektorColors.Cyan.copy(alpha = 0.45f)
+                            }
+                            val drawSz = tilePx.coerceAtLeast(2f)
+                            drawRect(color = fill, topLeft = topLeft, size = Size(drawSz, drawSz))
+                            if (drawSz >= 6f) {
+                                drawRect(
+                                    color = stroke,
+                                    topLeft = topLeft,
+                                    size = Size(drawSz, drawSz),
+                                    style = Stroke(width = if (tile.inMaxSquare) 2.2f else 1f)
+                                )
+                            }
+                        }
+                        val ox = tileData.maxSquareOriginX
+                        val oy = tileData.maxSquareOriginY
+                        if (ox != null && oy != null && tileData.maxSquareSize > 0) {
+                            val sqTopLeft = normToScreen(ox / gridDim.toDouble(), oy / gridDim.toDouble())
+                            val sqSpan = tilePx * tileData.maxSquareSize
+                            drawRect(
+                                color = VektorColors.Amber,
+                                topLeft = sqTopLeft,
+                                size = Size(sqSpan, sqSpan),
+                                style = Stroke(width = 4f)
+                            )
+                        }
+                    }
+                }
+            }
+
+            // 4b. Active Ghost / Reference Route dashed violet polyline & Virtual Ghost Pacer marker
+            if (ghostTrackPoints.size >= 2) {
+                val gPath = Path()
+                val gStep = (ghostTrackPoints.size / 1200).coerceAtLeast(1)
+                var gIdx = 0
+                var gStarted = false
+                while (gIdx < ghostTrackPoints.size) {
+                    val gp = ghostTrackPoints[gIdx]
+                    val o = toScreen(gp.latitude, gp.longitude)
+                    if (!gStarted) {
+                        gPath.moveTo(o.x, o.y)
+                        gStarted = true
+                    } else {
+                        gPath.lineTo(o.x, o.y)
+                    }
+                    gIdx = if (gIdx < ghostTrackPoints.lastIndex && gIdx + gStep >= ghostTrackPoints.size) {
+                        ghostTrackPoints.lastIndex
+                    } else {
+                        gIdx + gStep
+                    }
+                }
+                drawPath(
+                    path = gPath,
+                    color = VektorColors.Violet.copy(alpha = 0.85f),
+                    style = Stroke(
+                        width = 5f,
+                        cap = StrokeCap.Round,
+                        join = StrokeJoin.Round,
+                        pathEffect = PathEffect.dashPathEffect(floatArrayOf(18f, 12f), 0f)
+                    )
+                )
+            }
+            if (ghostMarkerPosition != null) {
+                val gmOff = toScreen(ghostMarkerPosition.latitude, ghostMarkerPosition.longitude)
+                drawCircle(VektorColors.Violet.copy(alpha = 0.30f), radius = 18f, center = gmOff)
+                drawCircle(VektorColors.Violet, radius = 8f, center = gmOff)
+                drawCircle(Color.White, radius = 3.5f, center = gmOff)
             }
 
             // 5. Playback Progress Highlight & Moving Heading Chevron

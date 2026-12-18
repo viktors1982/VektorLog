@@ -1,0 +1,200 @@
+package com.vektorlog.gps.domain
+
+import com.vektorlog.gps.data.local.TrackPointEntity
+import kotlin.math.max
+
+data class BestDistanceEffort(
+    val label: String,
+    val targetDistanceM: Double,
+    val elapsedMs: Long,
+    val avgSpeedMps: Float,
+    val startPointIndex: Int,
+    val endPointIndex: Int,
+    val trackId: Long = 0L,
+    val trackName: String = ""
+)
+
+data class SpeedDurationPoint(
+    val label: String,
+    val windowSeconds: Int,
+    val peakAvgSpeedMps: Float,
+    val distanceMeters: Double
+)
+
+data class BestEffortsResult(
+    val distanceEfforts: List<BestDistanceEffort>,
+    val speedDurationCurve: List<SpeedDurationPoint>
+)
+
+/**
+ * Strava/Runalyze-grade Best Efforts & Intervals.icu-style Speed-Duration Curve engine:
+ * - Two-pointer sliding window over cumulative distance with exact linear boundary interpolation
+ * - Two-pointer sliding window over elapsed time for peak sustained speed across 5s..60m windows
+ */
+object BestEffortsEngine {
+
+    val STANDARD_DISTANCES: List<Pair<String, Double>> = listOf(
+        "100m" to 100.0,
+        "400m" to 400.0,
+        "1 km" to 1_000.0,
+        "5 km" to 5_000.0,
+        "10 km" to 10_000.0,
+        "21.1 km" to 21_097.5
+    )
+
+    val SPEED_DURATION_WINDOWS: List<Pair<String, Int>> = listOf(
+        "5s" to 5,
+        "30s" to 30,
+        "1m" to 60,
+        "5m" to 300,
+        "20m" to 1_200,
+        "60m" to 3_600
+    )
+
+    fun analyzeTrack(
+        points: List<TrackPointEntity>,
+        trackId: Long = 0L,
+        trackName: String = ""
+    ): BestEffortsResult {
+        if (points.size < 2) {
+            return BestEffortsResult(emptyList(), emptyList())
+        }
+        val sorted = points.sortedBy { it.timestampMs }
+        val n = sorted.size
+        val cumDist = DoubleArray(n)
+        val timesMs = LongArray(n)
+        timesMs[0] = sorted[0].timestampMs
+
+        for (i in 1 until n) {
+            timesMs[i] = max(sorted[i].timestampMs, timesMs[i - 1])
+            val segDist = GeoMath.distanceMeters(
+                sorted[i - 1].latitude, sorted[i - 1].longitude,
+                sorted[i].latitude, sorted[i].longitude
+            )
+            val dtSec = ((timesMs[i] - timesMs[i - 1]) / 1000.0).coerceAtLeast(0.001)
+            // Guard against corrupt single-step teleport spikes skewing PRs
+            val cleanSeg = if (segDist > 150.0 && segDist / dtSec > 320.0) 0.0 else segDist
+            cumDist[i] = cumDist[i - 1] + cleanSeg
+        }
+
+        val totalDist = cumDist[n - 1]
+        val totalDurMs = timesMs[n - 1] - timesMs[0]
+
+        val efforts = mutableListOf<BestDistanceEffort>()
+        for ((label, targetM) in STANDARD_DISTANCES) {
+            if (totalDist + 1e-6 < targetM) continue
+            findFastestDistanceWindow(cumDist, timesMs, targetM)?.let { (bestMs, sIdx, eIdx) ->
+                if (bestMs > 0L) {
+                    val avgSpeed = (targetM / (bestMs / 1000.0)).toFloat()
+                    if (avgSpeed <= 320f) {
+                        efforts.add(
+                            BestDistanceEffort(
+                                label = label,
+                                targetDistanceM = targetM,
+                                elapsedMs = bestMs,
+                                avgSpeedMps = avgSpeed,
+                                startPointIndex = sIdx,
+                                endPointIndex = eIdx,
+                                trackId = trackId,
+                                trackName = trackName
+                            )
+                        )
+                    }
+                }
+            }
+        }
+
+        val sdc = mutableListOf<SpeedDurationPoint>()
+        for ((label, windowSec) in SPEED_DURATION_WINDOWS) {
+            val windowMs = windowSec * 1_000L
+            if (totalDurMs < windowMs) continue
+            val maxDist = findMaxDistanceInTimeWindow(cumDist, timesMs, windowMs)
+            if (maxDist > 0.5) {
+                val spd = (maxDist / windowSec.toDouble()).toFloat()
+                if (spd <= 320f) {
+                    sdc.add(
+                        SpeedDurationPoint(
+                            label = label,
+                            windowSeconds = windowSec,
+                            peakAvgSpeedMps = spd,
+                            distanceMeters = maxDist
+                        )
+                    )
+                }
+            }
+        }
+
+        return BestEffortsResult(distanceEfforts = efforts, speedDurationCurve = sdc)
+    }
+
+    /**
+     * O(N) two-pointer sliding window with exact linear timestamp interpolation at the end boundary.
+     */
+    internal fun findFastestDistanceWindow(
+        cumDist: DoubleArray,
+        timesMs: LongArray,
+        targetDistanceM: Double
+    ): Triple<Long, Int, Int>? {
+        val n = cumDist.size
+        if (n < 2 || targetDistanceM <= 0.0 || cumDist[n - 1] < targetDistanceM) return null
+
+        var bestElapsedMs = Long.MAX_VALUE
+        var bestStart = 0
+        var bestEnd = 0
+        var right = 1
+
+        for (left in 0 until n - 1) {
+            val targetCum = cumDist[left] + targetDistanceM
+            while (right < n && cumDist[right] < targetCum) {
+                right++
+            }
+            if (right >= n) break
+
+            // Interpolate exact crossing timestamp between (right - 1) and right
+            val dPrev = cumDist[right - 1]
+            val dCur = cumDist[right]
+            val segSpan = dCur - dPrev
+            val frac = if (segSpan > 1e-6) ((targetCum - dPrev) / segSpan).coerceIn(0.0, 1.0) else 1.0
+            val interpolatedEndMs = timesMs[right - 1] + ((timesMs[right] - timesMs[right - 1]) * frac).toLong()
+            val elapsed = interpolatedEndMs - timesMs[left]
+            if (elapsed in 1L until bestElapsedMs) {
+                bestElapsedMs = elapsed
+                bestStart = left
+                bestEnd = right
+            }
+        }
+
+        return if (bestElapsedMs < Long.MAX_VALUE) Triple(bestElapsedMs, bestStart, bestEnd) else null
+    }
+
+    /**
+     * O(N) two-pointer sliding window finding max distance covered in any continuous [windowMs] interval.
+     */
+    internal fun findMaxDistanceInTimeWindow(
+        cumDist: DoubleArray,
+        timesMs: LongArray,
+        windowMs: Long
+    ): Double {
+        val n = cumDist.size
+        if (n < 2 || windowMs <= 0L) return 0.0
+        var maxDist = 0.0
+        var right = 1
+
+        for (left in 0 until n - 1) {
+            val targetTime = timesMs[left] + windowMs
+            while (right < n && timesMs[right] < targetTime) {
+                right++
+            }
+            if (right >= n) break
+
+            val tPrev = timesMs[right - 1]
+            val tCur = timesMs[right]
+            val tSpan = (tCur - tPrev).toDouble()
+            val frac = if (tSpan > 1e-6) ((targetTime - tPrev) / tSpan).coerceIn(0.0, 1.0) else 1.0
+            val interpDist = cumDist[right - 1] + (cumDist[right] - cumDist[right - 1]) * frac
+            val covered = interpDist - cumDist[left]
+            if (covered > maxDist) maxDist = covered
+        }
+        return maxDist
+    }
+}

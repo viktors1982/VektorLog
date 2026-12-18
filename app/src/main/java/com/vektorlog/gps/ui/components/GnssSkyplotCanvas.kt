@@ -118,6 +118,13 @@ fun GnssSkyplotView(
                     style = MaterialTheme.typography.bodySmall,
                     color = if (snapshot.l5DualBandCount > 0) VektorColors.Emerald else MaterialTheme.colorScheme.onSurfaceVariant
                 )
+                if (snapshot.hdop != null && snapshot.vdop != null && snapshot.pdop != null) {
+                    Text(
+                        text = stringResource(R.string.gnss_dop_fmt, snapshot.hdop, snapshot.vdop, snapshot.pdop),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = if (snapshot.hdop <= 1.8f) VektorColors.Emerald else VektorColors.Amber
+                    )
+                }
                 if (snapshot.ttffMs != null) {
                     Text(
                         text = stringResource(R.string.gnss_ttff, snapshot.ttffMs / 1000f),

@@ -22,11 +22,14 @@ import com.vektorlog.gps.data.model.TransportMode
 import com.vektorlog.gps.data.model.WaypointCategory
 import com.vektorlog.gps.data.prefs.SettingsRepository
 import com.vektorlog.gps.domain.ExportPayload
+import com.vektorlog.gps.domain.GhostRouteStatus
+import com.vektorlog.gps.domain.GnssGeometryEngine
 import com.vektorlog.gps.domain.ImportResult
 import com.vektorlog.gps.domain.StreamImportSummary
 import com.vektorlog.gps.domain.TrackEditorEngine
 import com.vektorlog.gps.domain.TrackExporter
 import com.vektorlog.gps.domain.TrackImporter
+import com.vektorlog.gps.domain.TrackSmoothingEngine
 import com.vektorlog.gps.util.AppLocaleManager
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -62,6 +65,15 @@ class TrackingRepository(
 
     private val _activeTrackPoints = MutableStateFlow<List<TrackPointEntity>>(emptyList())
     val activeTrackPoints: StateFlow<List<TrackPointEntity>> = _activeTrackPoints.asStateFlow()
+
+    private val _ghostTrack = MutableStateFlow<TrackEntity?>(null)
+    val ghostTrack: StateFlow<TrackEntity?> = _ghostTrack.asStateFlow()
+
+    private val _ghostTrackPoints = MutableStateFlow<List<TrackPointEntity>>(emptyList())
+    val ghostTrackPoints: StateFlow<List<TrackPointEntity>> = _ghostTrackPoints.asStateFlow()
+
+    private val _ghostRouteStatus = MutableStateFlow<GhostRouteStatus?>(null)
+    val ghostRouteStatus: StateFlow<GhostRouteStatus?> = _ghostRouteStatus.asStateFlow()
 
     val allTracksFlow: Flow<List<TrackEntity>> = trackDao.observeAllTracks()
     val allPointCoordsFlow: Flow<List<PointCoordProjection>> = trackDao.observeAllPointCoords()
@@ -99,6 +111,33 @@ class TrackingRepository(
 
     fun setActiveTrackPointsInMemory(points: List<TrackPointEntity>) {
         _activeTrackPoints.value = points.takeLast(8000)
+    }
+
+    suspend fun loadGhostTrack(trackId: Long?) {
+        if (trackId == null || trackId <= 0L) {
+            _ghostTrack.value = null
+            _ghostTrackPoints.value = emptyList()
+            _ghostRouteStatus.value = null
+            settingsRepository.setActiveGhostTrackId(-1L)
+            return
+        }
+        val track = trackDao.getTrackById(trackId)
+        val pts = if (track != null) trackDao.getPointsForTrack(trackId) else emptyList()
+        if (track != null && pts.size >= 2) {
+            _ghostTrack.value = track
+            _ghostTrackPoints.value = pts
+            _ghostRouteStatus.value = null
+            settingsRepository.setActiveGhostTrackId(trackId)
+        } else {
+            _ghostTrack.value = null
+            _ghostTrackPoints.value = emptyList()
+            _ghostRouteStatus.value = null
+            settingsRepository.setActiveGhostTrackId(-1L)
+        }
+    }
+
+    fun updateGhostRouteStatus(status: GhostRouteStatus?) {
+        _ghostRouteStatus.value = status
     }
 
     suspend fun startNewTrack(
@@ -303,6 +342,34 @@ class TrackingRepository(
         return removed
     }
 
+    suspend fun smoothTrackRts(trackId: Long): Boolean {
+        val track = trackDao.getTrackById(trackId) ?: return false
+        val points = trackDao.getPointsForTrack(trackId)
+        if (points.size < 3) return false
+        val smoothed = TrackSmoothingEngine.smoothRtsKalman(points)
+        replaceTrackPoints(track, smoothed)
+        return true
+    }
+
+    suspend fun smoothTrackElevation(trackId: Long): Boolean {
+        val track = trackDao.getTrackById(trackId) ?: return false
+        val points = trackDao.getPointsForTrack(trackId)
+        if (points.size < 5) return false
+        val smoothed = TrackSmoothingEngine.smoothTrackElevation(points)
+        replaceTrackPoints(track, smoothed)
+        return true
+    }
+
+    suspend fun repairTrackSignalGaps(trackId: Long): Int {
+        val track = trackDao.getTrackById(trackId) ?: return 0
+        val points = trackDao.getPointsForTrack(trackId)
+        val (repaired, inserted) = GnssGeometryEngine.repairSignalGaps(points)
+        if (inserted > 0) {
+            replaceTrackPoints(track, repaired)
+        }
+        return inserted
+    }
+
     suspend fun trimTrack(trackId: Long, startFraction: Float, endFraction: Float): Int {
         val track = trackDao.getTrackById(trackId) ?: return 0
         val points = trackDao.getPointsForTrack(trackId)
@@ -415,6 +482,9 @@ class TrackingRepository(
             "KML" -> TrackExporter.exportKml(track, points, waypoints, places, redactPrivacyZones)
             "GEOJSON" -> TrackExporter.exportGeoJson(track, points, waypoints, places, redactPrivacyZones)
             "CSV" -> TrackExporter.exportCsv(track, points, places, redactPrivacyZones)
+            "TCX" -> TrackExporter.exportTcx(track, points, places, redactPrivacyZones)
+            "NMEA" -> TrackExporter.exportNmea0183(track, points, places, redactPrivacyZones)
+            "REPORT" -> TrackExporter.exportAnalyticsReport(track, points, places, redactPrivacyZones)
             else -> TrackExporter.exportGpx(track, points, waypoints, places, redactPrivacyZones)
         }
     }

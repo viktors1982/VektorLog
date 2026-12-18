@@ -383,4 +383,161 @@
     <string name="card_stat_points">POINTS</string>
     <string name="card_footer_telemetry">100% Local-First GPS Telemetry</string>
     <string name="card_footer_privacy_protected">Privacy Zones Protected</string>
+
+    <!-- v2.0 Boost: Notifications & Audio Cues -->
+    <string name="notif_off_route_title">Off-Route Deviation Alert</string>
+    <string name="notif_off_route_body">%1$s off reference track %2$s</string>
+    <string name="tts_split_announcement">Distance %1$s. Split pace %2$s. Total climb %3$s.</string>
+    <string name="tts_off_route_warning">Off route by %1$s. Check map.</string>
+
+    <!-- v2.0 Boost: GNSS DOP -->
+    <string name="gnss_dop_fmt">HDOP %1$.1f • VDOP %2$.1f • PDOP %3$.1f</string>
+
+    <!-- v2.0 Boost: Live Screen (Ghost Pacer, Daylight, Battery Forecast, GAP) -->
+    <string name="live_gap_speed">GAP</string>
+    <string name="live_batt_est_fmt">~%1$.1fh left</string>
+    <string name="live_tobler_eta_fmt">Hike %1$s</string>
+    <string name="live_solar_title">Daylight &amp; Sunset Safety</string>
+    <string name="live_solar_times_fmt">Rise %1$s • Set %2$s • Elev %3$.0f°</string>
+    <string name="live_solar_remaining_fmt">%1$s daylight left</string>
+    <string name="live_solar_after_sunset">After sunset (twilight / night)</string>
+    <string name="live_solar_polar_day">Polar Day (24h daylight)</string>
+    <string name="live_solar_polar_night">Polar Night (no sunrise)</string>
+    <string name="live_ghost_title">Ghost Route Pacer</string>
+    <string name="live_ghost_clear">Clear</string>
+    <string name="live_ghost_off_route_fmt">OFF ROUTE (%1$s)</string>
+    <string name="live_ghost_on_route_fmt">On route (±%1$s)</string>
+    <string name="live_ghost_progress_fmt">%1$d%% • %2$s left • +%3$s climb</string>
+    <string name="live_ghost_ahead_fmt">AHEAD +%1$s</string>
+    <string name="live_ghost_behind_fmt">BEHIND -%1$s</string>
+
+    <!-- v2.0 Boost: Map Explorer Tiles -->
+    <string name="map_layer_explorer_tiles">Tiles Z14</string>
+    <string name="map_tiles_summary_fmt">Z14: %1$d tiles • Max Square %2$d×%2$d • Cluster %3$d • Z17: %4$d</string>
+
+    <!-- v2.0 Boost: Track Detail Super-Analytics -->
+    <string name="track_follow_ghost">Follow as Ghost / Reference Route</string>
+    <string name="track_ghost_active_btn">Active Ghost Route (Tap to Clear)</string>
+    <string name="track_ghost_loaded_snackbar">Ghost Pacer loaded: %1$s</string>
+    <string name="track_ghost_cleared_snackbar">Ghost Pacer cleared</string>
+
+    <string name="track_bio_title">Biomechanics &amp; Mountain Profile</string>
+    <string name="track_bio_gap">GAP Pace</string>
+    <string name="track_bio_calories">Energy</string>
+    <string name="track_bio_effort">Effort ×</string>
+    <string name="track_bio_flat_equiv">Flat Equiv</string>
+    <string name="track_bio_tobler_eta">Tobler Hike</string>
+    <string name="track_bio_difficulty">Trail Rating</string>
+    <string name="track_bio_co2_emitted">CO₂ Emitted</string>
+    <string name="track_bio_co2_saved">CO₂ Saved</string>
+    <string name="trail_diff_easy">Easy</string>
+    <string name="trail_diff_moderate">Moderate</string>
+    <string name="trail_diff_strenuous">Strenuous</string>
+    <string name="trail_diff_alpine">Alpine</string>
+
+    <string name="track_climbs_title">Categorized Climbs (Fiets &amp; VAM)</string>
+    <string name="track_climbs_peak_vam_fmt">Peak VAM %1$d m/h • Max FI %2$.2f</string>
+    <string name="track_climb_row_fmt">%1$s • +%2$s • Avg %3$.1f%% (Max %4$.1f%%)</string>
+    <string name="track_climb_vam_fi_fmt">VAM %1$d m/h • FI %2$.2f</string>
+
+    <string name="track_efforts_title">Best Efforts &amp; Peak Speed Curve</string>
+    <string name="track_efforts_sdc_label">Peak Sustained Speed Windows</string>
+
+    <string name="track_pacing_title">Speed Zones &amp; Pacing Strategy</string>
+    <string name="track_pacing_consistency_fmt">Consistency %1$d/100 • 2nd Half %2$+.1f%%</string>
+    <string name="pacing_negative_split">Negative Split</string>
+    <string name="pacing_even">Even Pacing</string>
+    <string name="pacing_positive_split">Positive Split (Fade)</string>
+    <string name="pacing_insufficient">Short Track</string>
+    <string name="zone_label_fmt">Z%1$d</string>
+
+    <string name="track_kinematics_title">Kinematics, G-Force &amp; Eco-Score</string>
+    <string name="track_kinematics_score_fmt">Smoothness %1$d/100</string>
+    <string name="track_kinematics_peaks_fmt">Accel %1$.2fG • Brake %2$.2fG • Lat %3$.2fG</string>
+    <string name="track_kinematics_events_fmt">Harsh: %1$d Accel • %2$d Brake • %3$d Corner • PKE %4$.2f</string>
+
+    <string name="track_laps_title">Auto-Detected Circuit Laps</string>
+    <string name="track_laps_summary_fmt">%1$d laps • Consistency %2$d%%</string>
+    <string name="track_lap_row_fmt">Lap #%1$d • %2$s • %3$s • %4$s</string>
+    <string name="track_lap_fastest_badge">FASTEST</string>
+
+    <string name="track_matches_title">Matched Routes &amp; Segment PRs</string>
+    <string name="track_matches_rank_fmt">Rank #%1$d of %2$d efforts</string>
+    <string name="track_matches_pr_badge">PERSONAL BEST</string>
+    <string name="track_matches_delta_fmt">+%1$s vs PR • %2$d%% match</string>
+    <string name="track_matches_reversed">Reversed</string>
+
+    <string name="track_audit_title">GNSS Signal Integrity Audit</string>
+    <string name="track_audit_grade_fmt">Grade %1$s (%2$d/100)</string>
+    <string name="track_audit_acc_fmt">Mean ±%1$.1fm • P95 ±%2$.1fm • Sats %3$.1f</string>
+    <string name="track_audit_meta_fmt">Cadence %1$.1fs • Multipath %2$d • Gaps %3$d</string>
+
+    <string name="track_toolkit_rts">RTS Optimal Kalman Smooth</string>
+    <string name="track_toolkit_elev_smooth">Denoise Elevation (Savitzky-Golay)</string>
+    <string name="track_toolkit_repair_gaps">Repair Signal / Tunnel Gaps</string>
+    <string name="track_snackbar_rts_done">Applied forward-backward RTS Kalman smoothing</string>
+    <string name="track_snackbar_elev_done">Smoothed elevation profile &amp; grades</string>
+    <plurals name="track_snackbar_gaps_repaired">
+        <item quantity="one">Repaired tunnel/signal gaps: inserted %1$d interpolated point</item>
+        <item quantity="other">Repaired tunnel/signal gaps: inserted %1$d interpolated points</item>
+    </plurals>
+    <string name="track_snackbar_no_gaps">No signal dropout gaps (&gt;60s) detected</string>
+    <string name="track_export_report">Report</string>
+
+    <!-- v2.0 Boost: Insights Super-Dashboard -->
+    <string name="insights_load_title">Training Load (CTL / ATL / TSB)</string>
+    <string name="insights_load_ctl">Fitness (CTL)</string>
+    <string name="insights_load_atl">Fatigue (ATL)</string>
+    <string name="insights_load_tsb">Form (TSB)</string>
+    <string name="insights_load_acwr_fmt">ACWR %1$.2f • 7d Load %2$.0f</string>
+    <string name="readiness_fresh">Fresh / Peak</string>
+    <string name="readiness_optimal">Optimal Build</string>
+    <string name="readiness_caution">High Load</string>
+    <string name="readiness_overreach">Overreaching Risk</string>
+    <string name="readiness_low">Low Load / Base</string>
+
+    <string name="insights_tiles_title">Explorer Tiles (Z14 Max Square)</string>
+    <string name="insights_tiles_max_sq">Max Square</string>
+    <string name="insights_tiles_cluster">Max Cluster</string>
+    <string name="insights_tiles_z14">Z14 Tiles</string>
+    <string name="insights_tiles_z17">Z17 Mini</string>
+    <string name="insights_tiles_hint_fmt">Next square expansion: %1$s %2$s (%3$d°)</string>
+
+    <string name="insights_eddington_title">Eddington Number (E-Score)</string>
+    <string name="insights_eddington_val_fmt">E = %1$d %2$s</string>
+    <plurals name="insights_eddington_next_fmt">
+        <item quantity="one">Need %1$d more day of ≥%2$d %3$s to reach E=%2$d</item>
+        <item quantity="other">Need %1$d more days of ≥%2$d %3$s to reach E=%2$d</item>
+    </plurals>
+
+    <string name="insights_calendar_title">90-Day Consistency &amp; Circadian Rhythm</string>
+    <string name="insights_calendar_meta_fmt">%1$d active days / 91d • Peak hour %2$02d:00</string>
+    <string name="insights_calendar_meta_no_peak_fmt">%1$d active days / 91d</string>
+
+    <string name="insights_carbon_title">Carbon Footprint &amp; Eco Mobility</string>
+    <string name="insights_carbon_emitted_fmt">Emitted: %1$.1f kg CO₂e</string>
+    <string name="insights_carbon_saved_fmt">Saved: %1$.1f kg CO₂e (%2$.2f trees/yr)</string>
+    <string name="insights_carbon_active_fmt">Active Mobility Share: %1$d%%</string>
+
+    <string name="insights_battery_title">Profile Battery Efficiency</string>
+    <string name="insights_battery_row_fmt">%1$s (%2$d) • %3$.1f%%/h • ~%4$.0fh runtime</string>
+
+    <string name="insights_hotspots_title">Auto-Discovered Hotspots (DBSCAN)</string>
+    <string name="insights_hotspots_desc">Frequent unnamed stops mined from your GPS history. Tap Save to name or protect as a Privacy Zone.</string>
+    <plurals name="insights_hotspot_visits_fmt">
+        <item quantity="one">%1$d visit • ±%2$dm</item>
+        <item quantity="other">%1$d visits • ±%2$dm</item>
+    </plurals>
+    <string name="insights_hotspot_save_btn">+ Save</string>
+    <string name="insights_hotspot_saved_name_fmt">Hotspot #%1$d</string>
+
+    <!-- v2.0 Boost: Settings Audio Cues & Off-Route Guard -->
+    <string name="settings_section_coaching">Voice Cues &amp; Ghost Route Guard</string>
+    <string name="settings_audio_cues_title">Hands-Free Voice Split Cues (TTS)</string>
+    <string name="settings_audio_cues_desc">Speak distance, split pace, and climb every %1$dm</string>
+    <string name="settings_audio_interval_label">Audio Split Interval</string>
+    <string name="settings_offroute_title">Ghost Off-Route Deviation Alert</string>
+    <string name="settings_offroute_desc">Alert when deviating more than %1$dm from reference route</string>
+    <string name="settings_offroute_radius_fmt">Off-Route Threshold: %1$d m</string>
+    <string name="settings_import_file_v2">Import GPX / KML / TCX / NMEA / GeoJSON / Google Timeline</string>
 </resources>

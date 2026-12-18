@@ -14,6 +14,9 @@ import com.vektorlog.gps.data.model.TrackingProfile
 import com.vektorlog.gps.data.model.TransportMode
 import com.vektorlog.gps.data.model.UnitSystem
 import com.vektorlog.gps.data.model.WaypointCategory
+import com.vektorlog.gps.domain.PacingStrategy
+import com.vektorlog.gps.domain.ReadinessZone
+import com.vektorlog.gps.domain.TrailDifficulty
 
 @StringRes
 fun TransportMode.labelRes(): Int = when (this) {
@@ -116,3 +119,28 @@ fun fogRankLabelRes(rankTitleKey: String): Int = when (rankTitleKey) {
 fun WaypointCategory.localizedLabel(context: Context): String = context.getString(labelRes())
 
 fun PlaceCategory.localizedLabel(context: Context): String = context.getString(labelRes())
+
+@StringRes
+fun TrailDifficulty.labelRes(): Int = when (this) {
+    TrailDifficulty.EASY -> R.string.trail_diff_easy
+    TrailDifficulty.MODERATE -> R.string.trail_diff_moderate
+    TrailDifficulty.STRENUOUS -> R.string.trail_diff_strenuous
+    TrailDifficulty.ALPINE -> R.string.trail_diff_alpine
+}
+
+@StringRes
+fun PacingStrategy.labelRes(): Int = when (this) {
+    PacingStrategy.NEGATIVE_SPLIT -> R.string.pacing_negative_split
+    PacingStrategy.EVEN_PACING -> R.string.pacing_even
+    PacingStrategy.POSITIVE_SPLIT -> R.string.pacing_positive_split
+    PacingStrategy.INSUFFICIENT_DATA -> R.string.pacing_insufficient
+}
+
+@StringRes
+fun ReadinessZone.labelRes(): Int = when (this) {
+    ReadinessZone.FRESH_PEAK -> R.string.readiness_fresh
+    ReadinessZone.OPTIMAL_BUILDING -> R.string.readiness_optimal
+    ReadinessZone.HIGH_LOAD_CAUTION -> R.string.readiness_caution
+    ReadinessZone.OVERREACHING_RISK -> R.string.readiness_overreach
+    ReadinessZone.DETRAINING_LOW -> R.string.readiness_low
+}

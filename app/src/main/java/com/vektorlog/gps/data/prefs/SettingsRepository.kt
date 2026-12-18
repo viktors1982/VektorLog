@@ -53,7 +53,12 @@ data class VektorLogSettings(
     val firstLaunchMs: Long = 0L,
     val trackingWasInterrupted: Boolean = false,
     val lastActiveTrackId: Long = -1L,
-    val retentionDays: Int = 0 // 0 = keep forever
+    val retentionDays: Int = 0, // 0 = keep forever
+    val audioSplitCuesEnabled: Boolean = false,
+    val audioSplitIntervalMeters: Int = 1_000,
+    val offRouteAlertEnabled: Boolean = true,
+    val offRouteAlertMeters: Float = 35f,
+    val activeGhostTrackId: Long = -1L
 ) {
     fun effectiveIntervalMs(): Long = when (trackingProfile) {
         TrackingProfile.CUSTOM -> customIntervalMs.coerceIn(1_000L, 120_000L)
@@ -107,6 +112,11 @@ class SettingsRepository(private val context: Context) {
         val TRACKING_INTERRUPTED = booleanPreferencesKey("tracking_interrupted")
         val LAST_ACTIVE_TRACK_ID = longPreferencesKey("last_active_track_id")
         val RETENTION_DAYS = intPreferencesKey("retention_days")
+        val AUDIO_SPLIT_CUES = booleanPreferencesKey("audio_split_cues")
+        val AUDIO_SPLIT_INTERVAL_M = intPreferencesKey("audio_split_interval_m")
+        val OFF_ROUTE_ALERT_ENABLED = booleanPreferencesKey("off_route_alert_enabled")
+        val OFF_ROUTE_ALERT_METERS = floatPreferencesKey("off_route_alert_meters")
+        val ACTIVE_GHOST_TRACK_ID = longPreferencesKey("active_ghost_track_id")
     }
 
     val settingsFlow: Flow<VektorLogSettings> = context.vektorDataStore.data.map { prefs ->
@@ -147,7 +157,12 @@ class SettingsRepository(private val context: Context) {
             firstLaunchMs = prefs[Keys.FIRST_LAUNCH_MS] ?: 0L,
             trackingWasInterrupted = prefs[Keys.TRACKING_INTERRUPTED] ?: false,
             lastActiveTrackId = prefs[Keys.LAST_ACTIVE_TRACK_ID] ?: -1L,
-            retentionDays = prefs[Keys.RETENTION_DAYS] ?: 0
+            retentionDays = prefs[Keys.RETENTION_DAYS] ?: 0,
+            audioSplitCuesEnabled = prefs[Keys.AUDIO_SPLIT_CUES] ?: false,
+            audioSplitIntervalMeters = prefs[Keys.AUDIO_SPLIT_INTERVAL_M] ?: 1_000,
+            offRouteAlertEnabled = prefs[Keys.OFF_ROUTE_ALERT_ENABLED] ?: true,
+            offRouteAlertMeters = prefs[Keys.OFF_ROUTE_ALERT_METERS] ?: 35f,
+            activeGhostTrackId = prefs[Keys.ACTIVE_GHOST_TRACK_ID] ?: -1L
         )
     }
 
@@ -290,6 +305,28 @@ class SettingsRepository(private val context: Context) {
 
     suspend fun setRetentionDays(days: Int) {
         context.vektorDataStore.edit { it[Keys.RETENTION_DAYS] = days.coerceAtLeast(0) }
+    }
+
+    suspend fun setAudioSplitCues(enabled: Boolean, intervalMeters: Int? = null) {
+        context.vektorDataStore.edit {
+            it[Keys.AUDIO_SPLIT_CUES] = enabled
+            if (intervalMeters != null) {
+                it[Keys.AUDIO_SPLIT_INTERVAL_M] = intervalMeters.coerceIn(250, 10_000)
+            }
+        }
+    }
+
+    suspend fun setOffRouteAlert(enabled: Boolean, thresholdMeters: Float? = null) {
+        context.vektorDataStore.edit {
+            it[Keys.OFF_ROUTE_ALERT_ENABLED] = enabled
+            if (thresholdMeters != null) {
+                it[Keys.OFF_ROUTE_ALERT_METERS] = thresholdMeters.coerceIn(15f, 250f)
+            }
+        }
+    }
+
+    suspend fun setActiveGhostTrackId(trackId: Long) {
+        context.vektorDataStore.edit { it[Keys.ACTIVE_GHOST_TRACK_ID] = trackId }
     }
 
     private inline fun <reified T : Enum<T>> safeEnum(name: String?, fallback: T): T {

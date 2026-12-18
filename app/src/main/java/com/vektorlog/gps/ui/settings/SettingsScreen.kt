@@ -118,6 +118,9 @@ fun SettingsScreen(
     var autoSplitSliderMin by remember(settings.autoSplitGapMinutes) {
         mutableFloatStateOf(settings.autoSplitGapMinutes.toFloat().coerceIn(0f, 120f))
     }
+    var offRouteSliderM by remember(settings.offRouteAlertMeters) {
+        mutableFloatStateOf(settings.offRouteAlertMeters.coerceIn(15f, 150f))
+    }
 
     // Re-read OS permissions / battery exemption / overlay grant whenever returning from Android Settings
     DisposableEffect(lifecycleOwner) {
@@ -395,6 +398,57 @@ fun SettingsScreen(
                 }
             }
 
+            // 3b. Voice Audio Split Cues (TTS) & Ghost Off-Route Deviation Guard
+            item {
+                SettingsCard(title = stringResource(R.string.settings_section_coaching)) {
+                    ToggleRow(
+                        title = stringResource(R.string.settings_audio_cues_title),
+                        subtitle = stringResource(R.string.settings_audio_cues_desc, settings.audioSplitIntervalMeters),
+                        checked = settings.audioSplitCuesEnabled,
+                        onCheckedChange = { scope.launch { settingsRepo.setAudioSplitCues(it) } }
+                    )
+                    Text(
+                        text = stringResource(R.string.settings_audio_interval_label),
+                        fontSize = 12.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        listOf(500 to "500m", 1_000 to "1 km", 2_000 to "2 km", 5_000 to "5 km").forEach { (meters, lbl) ->
+                            FilterChip(
+                                selected = settings.audioSplitIntervalMeters == meters,
+                                onClick = {
+                                    scope.launch {
+                                        settingsRepo.setAudioSplitCues(settings.audioSplitCuesEnabled, meters)
+                                    }
+                                },
+                                label = { Text(lbl, fontSize = 11.sp) }
+                            )
+                        }
+                    }
+                    ToggleRow(
+                        title = stringResource(R.string.settings_offroute_title),
+                        subtitle = stringResource(R.string.settings_offroute_desc, offRouteSliderM.toInt()),
+                        checked = settings.offRouteAlertEnabled,
+                        onCheckedChange = { scope.launch { settingsRepo.setOffRouteAlert(it) } }
+                    )
+                    Text(
+                        text = stringResource(R.string.settings_offroute_radius_fmt, offRouteSliderM.toInt()),
+                        fontSize = 12.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Slider(
+                        value = offRouteSliderM,
+                        onValueChange = { offRouteSliderM = it },
+                        onValueChangeFinished = {
+                            scope.launch {
+                                settingsRepo.setOffRouteAlert(settings.offRouteAlertEnabled, offRouteSliderM)
+                            }
+                        },
+                        valueRange = 15f..150f
+                    )
+                }
+            }
+
             // 4. Map, Privacy & Floating HUD
             item {
                 SettingsCard(title = stringResource(R.string.settings_section_map_privacy)) {
@@ -562,7 +616,7 @@ fun SettingsScreen(
                             Spacer(Modifier.width(8.dp))
                             Text(stringResource(R.string.settings_importing))
                         } else {
-                            Text(stringResource(R.string.settings_import_file))
+                            Text(stringResource(R.string.settings_import_file_v2))
                         }
                     }
                     OutlinedButton(

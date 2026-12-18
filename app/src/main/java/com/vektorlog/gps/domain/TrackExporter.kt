@@ -280,6 +280,207 @@ object TrackExporter {
         )
     }
 
+    /**
+     * Exports a Garmin Training Center XML (TCX) file compatible with Garmin Connect,
+     * Runalyze, Intervals.icu, and Strava — respecting Privacy Zone redaction.
+     */
+    fun exportTcx(
+        track: TrackEntity,
+        points: List<TrackPointEntity>,
+        places: List<SavedPlaceEntity> = emptyList(),
+        redactPrivacyZones: Boolean = true
+    ): ExportPayload {
+        val redacted = PrivacyZoneRedactor.redact(points, emptyList(), places, redactPrivacyZones)
+        val sport = when (track.transportMode) {
+            com.vektorlog.gps.data.model.TransportMode.RUNNING -> "Running"
+            com.vektorlog.gps.data.model.TransportMode.CYCLING -> "Biking"
+            else -> "Other"
+        }
+        val pts = redacted.points
+        val totalSec = (track.totalDurationMs / 1000.0).coerceAtLeast(1.0)
+        val bio = BiomechanicsAnalyticsEngine.analyze(pts, track.transportMode)
+        val startIso = formatIso(pts.firstOrNull()?.timestampMs ?: track.startedAtMs)
+
+        val sb = StringBuilder(pts.size * 160 + 768)
+        sb.appendLine("""<?xml version="1.0" encoding="UTF-8"?>""")
+        sb.appendLine(
+            """<TrainingCenterDatabase xmlns="http://www.garmin.com/xmlschemas/TrainingCenterDatabase/v2">"""
+        )
+        sb.appendLine("  <Activities>")
+        sb.appendLine("""    <Activity Sport="$sport">""")
+        sb.appendLine("      <Id>$startIso</Id>")
+        sb.appendLine("""      <Lap StartTime="$startIso">""")
+        sb.appendLine(String.format(Locale.US, "        <TotalTimeSeconds>%.1f</TotalTimeSeconds>", totalSec))
+        sb.appendLine(String.format(Locale.US, "        <DistanceMeters>%.2f</DistanceMeters>", track.distanceMeters))
+        sb.appendLine(String.format(Locale.US, "        <MaximumSpeed>%.3f</MaximumSpeed>", track.maxSpeedMps))
+        sb.appendLine("        <Calories>${bio.estimatedCaloriesKcal}</Calories>")
+        sb.appendLine("        <Intensity>Active</Intensity>")
+        sb.appendLine("        <TriggerMethod>Manual</TriggerMethod>")
+        sb.appendLine("        <Track>")
+
+        var cumDist = 0.0
+        for (i in pts.indices) {
+            val pt = pts[i]
+            if (i > 0) {
+                cumDist += GeoMath.distanceMeters(pts[i - 1].latitude, pts[i - 1].longitude, pt.latitude, pt.longitude)
+            }
+            sb.appendLine("          <Trackpoint>")
+            sb.appendLine("            <Time>${formatIso(pt.timestampMs)}</Time>")
+            sb.appendLine("            <Position>")
+            sb.appendLine(String.format(Locale.US, "              <LatitudeDegrees>%.7f</LatitudeDegrees>", pt.latitude))
+            sb.appendLine(String.format(Locale.US, "              <LongitudeDegrees>%.7f</LongitudeDegrees>", pt.longitude))
+            sb.appendLine("            </Position>")
+            sb.appendLine(String.format(Locale.US, "            <AltitudeMeters>%.2f</AltitudeMeters>", pt.altitudeM))
+            sb.appendLine(String.format(Locale.US, "            <DistanceMeters>%.2f</DistanceMeters>", cumDist))
+            sb.appendLine("          </Trackpoint>")
+        }
+
+        sb.appendLine("        </Track>")
+        sb.appendLine("      </Lap>")
+        sb.appendLine("      <Notes>${escapeXml(track.name)}</Notes>")
+        sb.appendLine("    </Activity>")
+        sb.appendLine("  </Activities>")
+        sb.appendLine("</TrainingCenterDatabase>")
+
+        return ExportPayload(
+            fileName = "${sanitizeFilename(track.name)}.tcx",
+            mimeType = "application/vnd.garmin.tcx+xml",
+            content = sb.toString(),
+            redactedPoints = redacted.redactedPointCount
+        )
+    }
+
+    /**
+     * Exports standard NMEA 0183 sentences ($GPRMC + $GPGGA) with valid XOR *CS checksums
+     * for marine plotters, GIS software, dashcams, and GNSS replay tools.
+     */
+    fun exportNmea0183(
+        track: TrackEntity,
+        points: List<TrackPointEntity>,
+        places: List<SavedPlaceEntity> = emptyList(),
+        redactPrivacyZones: Boolean = true
+    ): ExportPayload {
+        val redacted = PrivacyZoneRedactor.redact(points, emptyList(), places, redactPrivacyZones)
+        val sb = StringBuilder(redacted.points.size * 150 + 128)
+        for (pt in redacted.points) {
+            val zdt = Instant.ofEpochMilli(pt.timestampMs).atZone(ZoneOffset.UTC)
+            val timeStr = String.format(Locale.US, "%02d%02d%02d.00", zdt.hour, zdt.minute, zdt.second)
+            val dateStr = String.format(Locale.US, "%02d%02d%02d", zdt.dayOfMonth, zdt.monthValue, zdt.year % 100)
+            val (latDmm, latHem) = toNmeaCoord(pt.latitude, isLat = true)
+            val (lonDmm, lonHem) = toNmeaCoord(pt.longitude, isLat = false)
+            val speedKnots = (pt.speedMps * 1.943844f).coerceAtLeast(0f)
+            val course = ((pt.bearingDeg % 360f) + 360f) % 360f
+            val sats = pt.satellitesUsed.coerceIn(0, 99)
+            val hdopApprox = (pt.accuracyM / 4.5f).coerceIn(0.6f, 25f)
+
+            val rmcBody = String.format(
+                Locale.US,
+                "GPRMC,%s,A,%s,%s,%s,%s,%.2f,%.1f,%s,,,A",
+                timeStr, latDmm, latHem, lonDmm, lonHem, speedKnots, course, dateStr
+            )
+            sb.appendLine("$${rmcBody}*${nmeaChecksum(rmcBody)}")
+
+            val ggaBody = String.format(
+                Locale.US,
+                "GPGGA,%s,%s,%s,%s,%s,1,%02d,%.1f,%.1f,M,0.0,M,,",
+                timeStr, latDmm, latHem, lonDmm, lonHem, sats, hdopApprox, pt.altitudeM
+            )
+            sb.appendLine("$${ggaBody}*${nmeaChecksum(ggaBody)}")
+        }
+        return ExportPayload(
+            fileName = "${sanitizeFilename(track.name)}.nmea",
+            mimeType = "text/plain",
+            content = sb.toString(),
+            redactedPoints = redacted.redactedPointCount
+        )
+    }
+
+    /**
+     * Generates a comprehensive Markdown Super-Analytics Report covering biomechanics (GAP/kcal),
+     * Fiets climbs & VAM, Best Efforts, Pacing zones, Kinematics/Eco-Score, CO2e, and GNSS Audit.
+     */
+    fun exportAnalyticsReport(
+        track: TrackEntity,
+        points: List<TrackPointEntity>,
+        places: List<SavedPlaceEntity> = emptyList(),
+        redactPrivacyZones: Boolean = true
+    ): ExportPayload {
+        val redacted = PrivacyZoneRedactor.redact(points, emptyList(), places, redactPrivacyZones)
+        val pts = redacted.points
+        val basic = TrackAnalyticsEngine.analyzeTrack(track, pts)
+        val bio = BiomechanicsAnalyticsEngine.analyze(pts, track.transportMode)
+        val climbs = ClimbDetectionEngine.detectClimbs(pts)
+        val efforts = BestEffortsEngine.analyzeTrack(pts, track.id, track.name)
+        val pacing = PacingAndZonesEngine.analyze(pts, track.transportMode, basic.splits)
+        val dyn = KinematicDynamicsEngine.analyze(pts)
+        val carbon = CarbonMobilityEngine.computeTrack(basic.distanceMeters, track.transportMode)
+        val audit = GnssGeometryEngine.auditTrack(pts)
+
+        val sb = StringBuilder(2048)
+        sb.appendLine("# VektorLog Super-Analytics Report: ${track.name}")
+        sb.appendLine()
+        sb.appendLine("- **Date (UTC)**: ${formatIso(track.startedAtMs)}")
+        sb.appendLine("- **Transport Mode**: ${track.transportMode.name}")
+        sb.appendLine(String.format(Locale.US, "- **Distance**: %.2f km (Flat-Equivalent: %.2f km)", basic.distanceMeters / 1000.0, bio.flatEquivalentDistanceM / 1000.0))
+        sb.appendLine("- **Duration**: Total ${basic.totalDurationMs / 1000}s | Moving ${basic.movingDurationMs / 1000}s")
+        sb.appendLine(String.format(Locale.US, "- **Speed**: Avg %.1f km/h | Max %.1f km/h | GAP Avg %.1f km/h", basic.avgSpeedMovingMps * 3.6f, basic.maxSpeedMps * 3.6f, bio.avgGradeAdjustedSpeedMps * 3.6f))
+        sb.appendLine(String.format(Locale.US, "- **Elevation**: +%.0f m / -%.0f m (Min %.0f m, Max %.0f m)", basic.elevationGainM, basic.elevationLossM, basic.minAltitudeM, basic.maxAltitudeM))
+        sb.appendLine("- **Estimated Energy**: ${bio.estimatedCaloriesKcal} kcal (Effort Multiplier ×${String.format(Locale.US, "%.2f", bio.metabolicEffortMultiplier)})")
+        sb.appendLine("- **Trail Difficulty**: ${bio.trailDifficulty.name} (Tobler ETA: ${bio.toblerExpectedDurationMs / 60_000L} min)")
+        sb.appendLine(String.format(Locale.US, "- **Carbon Footprint**: Emitted %.2f kg CO₂e | Saved vs Car %.2f kg CO₂e", carbon.emittedCo2Kg, carbon.savedVsCarCo2Kg))
+        sb.appendLine("- **Eco-Driving / Kinematics**: Score ${dyn.ecoSmoothnessScore}/100 | Peak Accel ${String.format(Locale.US, "%.2f", dyn.peakAccelerationG)}G | Peak Brake ${String.format(Locale.US, "%.2f", dyn.peakBrakingG)}G | Peak Lat ${String.format(Locale.US, "%.2f", dyn.peakLateralG)}G | PKE ${String.format(Locale.US, "%.2f", dyn.positiveKineticEnergyMps2)}")
+        sb.appendLine("- **Pacing Strategy**: ${pacing.strategy.name} (2nd-Half Delta ${String.format(Locale.US, "%+.1f%%", pacing.fadePercent)}, Consistency ${pacing.pacingConsistencyScore}/100)")
+        sb.appendLine("- **GNSS Integrity Audit**: Grade ${audit.grade} (${audit.integrityScore}/100) | Mean Acc ±${String.format(Locale.US, "%.1f", audit.meanAccuracyM)}m | P95 ±${String.format(Locale.US, "%.1f", audit.p95AccuracyM)}m | Gaps: ${audit.signalGaps.size}")
+        if (climbs.climbs.isNotEmpty()) {
+            sb.appendLine()
+            sb.appendLine("## Categorized Climbs (Fiets Index & VAM)")
+            for (c in climbs.climbs) {
+                sb.appendLine(
+                    String.format(
+                        Locale.US,
+                        "- **%s** #%d: %.2f km, +%.0f m @ %.1f%% (max %.1f%%) | VAM %.0f m/h | FI %.2f",
+                        c.category.badge, c.index, c.distanceMeters / 1000.0, c.elevationGainM, c.avgGradePercent, c.maxGradePercent, c.vamMetersPerHour, c.fietsIndex
+                    )
+                )
+            }
+        }
+        if (efforts.distanceEfforts.isNotEmpty()) {
+            sb.appendLine()
+            sb.appendLine("## Best Efforts")
+            for (e in efforts.distanceEfforts) {
+                sb.appendLine(String.format(Locale.US, "- **%s**: %ds (Avg %.1f km/h)", e.label, e.elapsedMs / 1000L, e.avgSpeedMps * 3.6f))
+            }
+        }
+        if (redacted.redactedPointCount > 0) {
+            sb.appendLine()
+            sb.appendLine("_Privacy Zones Protected: ${redacted.redactedPointCount} points redacted._")
+        }
+
+        return ExportPayload(
+            fileName = "${sanitizeFilename(track.name)}_report.md",
+            mimeType = "text/markdown",
+            content = sb.toString(),
+            redactedPoints = redacted.redactedPointCount
+        )
+    }
+
+    internal fun toNmeaCoord(decimalDeg: Double, isLat: Boolean): Pair<String, String> {
+        val hem = if (isLat) (if (decimalDeg >= 0.0) "N" else "S") else (if (decimalDeg >= 0.0) "E" else "W")
+        val absVal = kotlin.math.abs(decimalDeg)
+        val deg = absVal.toInt()
+        val mins = (absVal - deg) * 60.0
+        val fmt = if (isLat) "%02d%07.4f" else "%03d%07.4f"
+        return String.format(Locale.US, fmt, deg, mins) to hem
+    }
+
+    internal fun nmeaChecksum(sentenceBody: String): String {
+        var xor = 0
+        for (ch in sentenceBody) {
+            xor = xor xor ch.code
+        }
+        return String.format(Locale.US, "%02X", xor and 0xFF)
+    }
+
     fun exportFullBackupJson(
         tracks: List<TrackEntity>,
         pointsByTrack: Map<Long, List<TrackPointEntity>>,

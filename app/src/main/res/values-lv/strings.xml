@@ -394,4 +394,164 @@
     <string name="card_stat_points">PUNKTI</string>
     <string name="card_footer_telemetry">100% lokāla GPS telemetrija</string>
     <string name="card_footer_privacy_protected">Privātuma zonas aizsargātas</string>
+
+    <!-- v2.0 Boost: Notifications & Audio Cues -->
+    <string name="notif_off_route_title">Novirze no maršruta</string>
+    <string name="notif_off_route_body">%1$s nost no references maršruta %2$s</string>
+    <string name="tts_split_announcement">Distance %1$s. Posma temps %2$s. Kopējais kāpums %3$s.</string>
+    <string name="tts_off_route_warning">Novirze no maršruta par %1$s. Pārbaudi karti.</string>
+
+    <!-- v2.0 Boost: GNSS DOP -->
+    <string name="gnss_dop_fmt">HDOP %1$.1f • VDOP %2$.1f • PDOP %3$.1f</string>
+
+    <!-- v2.0 Boost: Live Screen (Ghost Pacer, Daylight, Battery Forecast, GAP) -->
+    <string name="live_gap_speed">GAP</string>
+    <string name="live_batt_est_fmt">~%1$.1fh atl.</string>
+    <string name="live_tobler_eta_fmt">Pārg. %1$s</string>
+    <string name="live_solar_title">Dienasgaisma un saulriets</string>
+    <string name="live_solar_times_fmt">Lēkts %1$s • Riets %2$s • Saule %3$.0f°</string>
+    <string name="live_solar_remaining_fmt">Atlikusi %1$s gaisma</string>
+    <string name="live_solar_after_sunset">Pēc saulrieta (krēsla / nakts)</string>
+    <string name="live_solar_polar_day">Polārā diena (24h gaisma)</string>
+    <string name="live_solar_polar_night">Polārā nakts (bez lēkta)</string>
+    <string name="live_ghost_title">Ēnas tempa turētājs (Ghost)</string>
+    <string name="live_ghost_clear">Notīrīt</string>
+    <string name="live_ghost_off_route_fmt">NOST NO MARŠRUTA (%1$s)</string>
+    <string name="live_ghost_on_route_fmt">Uz maršruta (±%1$s)</string>
+    <string name="live_ghost_progress_fmt">%1$d%% • %2$s atl. • +%3$s kāpums</string>
+    <string name="live_ghost_ahead_fmt">PRIEKŠĀ +%1$s</string>
+    <string name="live_ghost_behind_fmt">AIZMUGURĒ -%1$s</string>
+
+    <!-- v2.0 Boost: Map Explorer Tiles -->
+    <string name="map_layer_explorer_tiles">Flīzes Z14</string>
+    <string name="map_tiles_summary_fmt">Z14: %1$d flīzes • Maks. kvadrāts %2$d×%2$d • Klasteris %3$d • Z17: %4$d</string>
+
+    <!-- v2.0 Boost: Track Detail Super-Analytics -->
+    <string name="track_follow_ghost">Sekot kā ēnas / references maršrutam</string>
+    <string name="track_ghost_active_btn">Aktīvs ēnas maršruts (spied, lai notīrītu)</string>
+    <string name="track_ghost_loaded_snackbar">Ielādēts ēnas maršruts: %1$s</string>
+    <string name="track_ghost_cleared_snackbar">Ēnas maršruts notīrīts</string>
+
+    <string name="track_bio_title">Biomehānika un kalnu profils</string>
+    <string name="track_bio_gap">GAP temps</string>
+    <string name="track_bio_calories">Enerģija</string>
+    <string name="track_bio_effort">Slodze ×</string>
+    <string name="track_bio_flat_equiv">Līdzen. ekv.</string>
+    <string name="track_bio_tobler_eta">Tobler laiks</string>
+    <string name="track_bio_difficulty">Grūtība</string>
+    <string name="track_bio_co2_emitted">CO₂ izmeši</string>
+    <string name="track_bio_co2_saved">CO₂ ietaup.</string>
+    <string name="trail_diff_easy">Viegla</string>
+    <string name="trail_diff_moderate">Vidēja</string>
+    <string name="trail_diff_strenuous">Grūta</string>
+    <string name="trail_diff_alpine">Alpu</string>
+
+    <string name="track_climbs_title">Kategorizētie kāpumi (Fiets un VAM)</string>
+    <string name="track_climbs_peak_vam_fmt">Maks. VAM %1$d m/h • Maks. FI %2$.2f</string>
+    <string name="track_climb_row_fmt">%1$s • +%2$s • Vid. %3$.1f%% (Maks. %4$.1f%%)</string>
+    <string name="track_climb_vam_fi_fmt">VAM %1$d m/h • FI %2$.2f</string>
+
+    <string name="track_efforts_title">Labākie posmi un ātruma līkne</string>
+    <string name="track_efforts_sdc_label">Maksimālā vidējā ātruma logi</string>
+
+    <string name="track_pacing_title">Ātruma zonas un tempa stratēģija</string>
+    <string name="track_pacing_consistency_fmt">Stabilitāte %1$d/100 • 2. puse %2$+.1f%%</string>
+    <string name="pacing_negative_split">Negatīvais splits (paātrin.)</string>
+    <string name="pacing_even">Vienmērīgs temps</string>
+    <string name="pacing_positive_split">Pozitīvais splits (nogur.)</string>
+    <string name="pacing_insufficient">Īss maršruts</string>
+    <string name="zone_label_fmt">Z%1$d</string>
+
+    <string name="track_kinematics_title">Kinemātika, G-spēks un Eko-indekss</string>
+    <string name="track_kinematics_score_fmt">Plūdenums %1$d/100</string>
+    <string name="track_kinematics_peaks_fmt">Paātr. %1$.2fG • Bremz. %2$.2fG • Sānu %3$.2fG</string>
+    <string name="track_kinematics_events_fmt">Asi: %1$d paātr. • %2$d bremz. • %3$d pagriez. • PKE %4$.2f</string>
+
+    <string name="track_laps_title">Automātiski noteiktie apļi</string>
+    <string name="track_laps_summary_fmt">%1$d apļi • Stabilitāte %2$d%%</string>
+    <string name="track_lap_row_fmt">Aplis #%1$d • %2$s • %3$s • %4$s</string>
+    <string name="track_lap_fastest_badge">ĀTRĀKAIS</string>
+
+    <string name="track_matches_title">Līdzīgie maršruti un personīgie PR</string>
+    <string name="track_matches_rank_fmt">#%1$d. vieta no %2$d mēģinājumiem</string>
+    <string name="track_matches_pr_badge">PERSONĪGAIS REKORDS</string>
+    <string name="track_matches_delta_fmt">+%1$s pret PR • %2$d%% sakritība</string>
+    <string name="track_matches_reversed">Pretējā virzienā</string>
+
+    <string name="track_audit_title">GNSS signāla kvalitātes audits</string>
+    <string name="track_audit_grade_fmt">Klase %1$s (%2$d/100)</string>
+    <string name="track_audit_acc_fmt">Vid. ±%1$.1fm • P95 ±%2$.1fm • Sat. %3$.1f</string>
+    <string name="track_audit_meta_fmt">Intervāls %1$.1fs • Atstarojumi %2$d • Pārrāvumi %3$d</string>
+
+    <string name="track_toolkit_rts">RTS optimālā Kalmana izlīdzināšana</string>
+    <string name="track_toolkit_elev_smooth">Attīrīt augstumu (Savitzky-Golay)</string>
+    <string name="track_toolkit_repair_gaps">Labot signāla / tuneļu pārrāvumus</string>
+    <string name="track_snackbar_rts_done">Piemērota RTS divvirzienu Kalmana izlīdzināšana</string>
+    <string name="track_snackbar_elev_done">Augstuma profils un slīpumi izlīdzināti</string>
+    <plurals name="track_snackbar_gaps_repaired">
+        <item quantity="zero">Tuneļu pārrāvumi salaboti: ievietots %1$d punktu</item>
+        <item quantity="one">Tuneļu pārrāvumi salaboti: ievietots %1$d punkts</item>
+        <item quantity="other">Tuneļu pārrāvumi salaboti: ievietoti %1$d punkti</item>
+    </plurals>
+    <string name="track_snackbar_no_gaps">Signāla pārrāvumi (&gt;60s) netika atrasti</string>
+    <string name="track_export_report">Atskaite</string>
+
+    <!-- v2.0 Boost: Insights Super-Dashboard -->
+    <string name="insights_load_title">Treniņu slodze (CTL / ATL / TSB)</string>
+    <string name="insights_load_ctl">Forma (CTL)</string>
+    <string name="insights_load_atl">Nogurums (ATL)</string>
+    <string name="insights_load_tsb">Gatavība (TSB)</string>
+    <string name="insights_load_acwr_fmt">ACWR %1$.2f • 7d slodze %2$.0f</string>
+    <string name="readiness_fresh">Svaigs / Pīķis</string>
+    <string name="readiness_optimal">Optimāla attīstība</string>
+    <string name="readiness_caution">Augsta slodze</string>
+    <string name="readiness_overreach">Pārslodzes risks</string>
+    <string name="readiness_low">Zema slodze / Bāze</string>
+
+    <string name="insights_tiles_title">Pētnieka flīzes (Z14 Maks. kvadrāts)</string>
+    <string name="insights_tiles_max_sq">Maks. kvadrāts</string>
+    <string name="insights_tiles_cluster">Maks. klasteris</string>
+    <string name="insights_tiles_z14">Z14 flīzes</string>
+    <string name="insights_tiles_z17">Z17 mini</string>
+    <string name="insights_tiles_hint_fmt">Nākamā kvadrāta flīze: %1$s %2$s (%3$d°)</string>
+
+    <string name="insights_eddington_title">Edingtona skaitlis (E-indekss)</string>
+    <string name="insights_eddington_val_fmt">E = %1$d %2$s</string>
+    <plurals name="insights_eddington_next_fmt">
+        <item quantity="zero">Vajadzīgas vēl %1$d dienas ar ≥%2$d %3$s līdz E=%2$d</item>
+        <item quantity="one">Vajadzīga vēl %1$d diena ar ≥%2$d %3$s līdz E=%2$d</item>
+        <item quantity="other">Vajadzīgas vēl %1$d dienas ar ≥%2$d %3$s līdz E=%2$d</item>
+    </plurals>
+
+    <string name="insights_calendar_title">90 dienu regularitāte un diennakts ritms</string>
+    <string name="insights_calendar_meta_fmt">%1$d aktīvas dienas / 91d • Aktīvākā stunda %2$02d:00</string>
+    <string name="insights_calendar_meta_no_peak_fmt">%1$d aktīvas dienas / 91d</string>
+
+    <string name="insights_carbon_title">Oglekļa pēda un aktīvā mobilitāte</string>
+    <string name="insights_carbon_emitted_fmt">Izmeši: %1$.1f kg CO₂e</string>
+    <string name="insights_carbon_saved_fmt">Ietaupīts: %1$.1f kg CO₂e (%2$.2f koki/gadā)</string>
+    <string name="insights_carbon_active_fmt">Aktīvās mobilitātes daļa: %1$d%%</string>
+
+    <string name="insights_battery_title">Profilu baterijas efektivitāte</string>
+    <string name="insights_battery_row_fmt">%1$s (%2$d) • %3$.1f%%/h • ~%4$.0fh darbība</string>
+
+    <string name="insights_hotspots_title">Automātiski atklātās vietas (DBSCAN)</string>
+    <string name="insights_hotspots_desc">Biežākās nenosauktās pieturas no GPS vēstures. Spied Saglabāt, lai nosauktu vai izveidotu privātuma zonu.</string>
+    <plurals name="insights_hotspot_visits_fmt">
+        <item quantity="zero">%1$d apmeklējumu • ±%2$dm</item>
+        <item quantity="one">%1$d apmeklējums • ±%2$dm</item>
+        <item quantity="other">%1$d apmeklējumi • ±%2$dm</item>
+    </plurals>
+    <string name="insights_hotspot_save_btn">+ Saglabāt</string>
+    <string name="insights_hotspot_saved_name_fmt">Atklātā vieta #%1$d</string>
+
+    <!-- v2.0 Boost: Settings Audio Cues & Off-Route Guard -->
+    <string name="settings_section_coaching">Balss norādes un ēnas maršruta uzraugs</string>
+    <string name="settings_audio_cues_title">Balss posmu paziņojumi (TTS)</string>
+    <string name="settings_audio_cues_desc">Izrunā distanci, posma tempu un kāpumu ik pēc %1$dm</string>
+    <string name="settings_audio_interval_label">Balss posma intervāls</string>
+    <string name="settings_offroute_title">Brīdinājums par novirzi no maršruta</string>
+    <string name="settings_offroute_desc">Brīdina, novirzoties tālāk par %1$dm no references maršruta</string>
+    <string name="settings_offroute_radius_fmt">Novirzes slieksnis: %1$d m</string>
+    <string name="settings_import_file_v2">Importēt GPX / KML / TCX / NMEA / GeoJSON / Google Timeline</string>
 </resources>

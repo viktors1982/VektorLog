@@ -287,7 +287,7 @@ jobs:
 
           - Commit: \`${GITHUB_SHA:0:7}\`
           - APK SHA-256: \`${SHA256}\`
-          - Verified automatically by GitHub Actions (54 JVM unit tests, 0 Android Lint errors, Debug + Release APK/AAB).
+          - Verified automatically by GitHub Actions (full JVM unit test suite, 0 Android Lint errors, Debug + Release APK/AAB).
           EOF
           )
 

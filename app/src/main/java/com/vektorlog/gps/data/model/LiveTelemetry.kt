@@ -20,6 +20,9 @@ data class GnssSnapshot(
     val avgCn0DbHz: Float = 0f,
     val l5DualBandCount: Int = 0,
     val ttffMs: Int? = null,
+    val hdop: Float? = null,
+    val vdop: Float? = null,
+    val pdop: Float? = null,
     val qualityGrade: String = "—",
     val updatedAtMs: Long = 0L
 )
@@ -45,6 +48,7 @@ data class LiveLocationTelemetry(
     val accuracyM: Float = 0f,
     val verticalAccuracyM: Float? = null,
     val gradePercent: Float = 0f,
+    val gradeAdjustedSpeedMps: Float = 0f,
     val transportMode: TransportMode = TransportMode.UNKNOWN,
     val provider: String = "",
     val batteryPercent: Int = 100,

@@ -31,8 +31,10 @@ import androidx.compose.material.icons.filled.LocationOn
 import androidx.compose.material.icons.filled.LocalParking
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Route
 import androidx.compose.material.icons.filled.SatelliteAlt
 import androidx.compose.material.icons.filled.Stop
+import androidx.compose.material.icons.filled.WbSunny
 import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -79,8 +81,11 @@ import com.vektorlog.gps.data.model.TrackingState
 import com.vektorlog.gps.data.model.WaypointCategory
 import com.vektorlog.gps.data.prefs.VektorLogSettings
 import com.vektorlog.gps.domain.BacktrackCalculator
+import com.vektorlog.gps.domain.BatteryEfficiencyEngine
+import com.vektorlog.gps.domain.BiomechanicsAnalyticsEngine
 import com.vektorlog.gps.domain.GeoMath
 import com.vektorlog.gps.domain.GeoPoint
+import com.vektorlog.gps.domain.SolarCalculator
 import com.vektorlog.gps.service.LocationTrackerService
 import com.vektorlog.gps.ui.components.GnssSkyplotView
 import com.vektorlog.gps.ui.components.MapViewportState
@@ -110,8 +115,37 @@ fun LiveScreen(
     val gnss by repo.gnssSnapshot.collectAsStateWithLifecycle()
     val baro by repo.barometerSnapshot.collectAsStateWithLifecycle()
     val activePoints by repo.activeTrackPoints.collectAsStateWithLifecycle()
+    val ghostTrack by repo.ghostTrack.collectAsStateWithLifecycle()
+    val ghostPoints by repo.ghostTrackPoints.collectAsStateWithLifecycle()
+    val ghostStatus by repo.ghostRouteStatus.collectAsStateWithLifecycle()
     val latestParking by repo.latestParkingWaypointFlow.collectAsStateWithLifecycle(initialValue = null)
     val savedPlaces by repo.allPlacesFlow.collectAsStateWithLifecycle(initialValue = emptyList())
+
+    val solarInfo = remember(
+        if (telemetry.hasFix) (telemetry.latitude * 10).toInt() else 569,
+        if (telemetry.hasFix) (telemetry.longitude * 10).toInt() else 241,
+        telemetry.timestampMs / 60_000L
+    ) {
+        val lat = if (telemetry.hasFix) telemetry.latitude else 56.9496
+        val lon = if (telemetry.hasFix) telemetry.longitude else 24.1052
+        SolarCalculator.compute(lat, lon)
+    }
+
+    val batteryForecast = remember(
+        telemetry.batteryStartPct,
+        telemetry.batteryPercent,
+        telemetry.totalDurationMs / 30_000L,
+        settings.trackingProfile,
+        settings.lowBatteryStopPct
+    ) {
+        BatteryEfficiencyEngine.forecastLive(
+            batteryStartPct = telemetry.batteryStartPct,
+            batteryCurrentPct = telemetry.batteryPercent,
+            elapsedMs = telemetry.totalDurationMs,
+            profileName = settings.trackingProfile.name,
+            stopThresholdPct = settings.lowBatteryStopPct
+        )
+    }
 
     // Wire Settings -> Keep Screen On while viewing Live Telemetry cockpit
     DisposableEffect(view, settings.keepScreenOnLive) {
@@ -536,14 +570,20 @@ fun LiveScreen(
                         modifier = Modifier.weight(1f)
                     )
                     MetricTile(
-                        label = stringResource(R.string.live_filtered),
-                        value = "${telemetry.filteredOutliers}",
+                        label = stringResource(R.string.live_gap_speed),
+                        value = if (telemetry.gradeAdjustedSpeedMps > 0.25f) {
+                            FormatUtils.formatPace(telemetry.gradeAdjustedSpeedMps, settings.unitSystem)
+                        } else {
+                            "${telemetry.filteredOutliers}"
+                        },
                         accent = VektorColors.Violet,
                         modifier = Modifier.weight(1f)
                     )
                     MetricTile(
                         label = stringResource(R.string.live_battery),
-                        value = "${telemetry.batteryPercent}%",
+                        value = batteryForecast.estimatedRemainingHours?.let { hrs ->
+                            "${telemetry.batteryPercent}% • ${stringResource(R.string.live_batt_est_fmt, hrs)}"
+                        } ?: "${telemetry.batteryPercent}%",
                         accent = if (telemetry.batteryPercent <= 20) VektorColors.Coral else VektorColors.Emerald,
                         modifier = Modifier.weight(1f)
                     )
@@ -570,6 +610,8 @@ fun LiveScreen(
                         onlineTilesAllowed = settings.onlineTilesAllowed,
                         tileCacheManager = container.mapTileCacheManager,
                         colorMode = settings.trackColorMode,
+                        ghostTrackPoints = ghostPoints,
+                        ghostMarkerPosition = ghostStatus?.ghostPosition,
                         currentLocation = if (telemetry.hasFix) GeoPoint(telemetry.latitude, telemetry.longitude) else null,
                         currentAccuracyM = telemetry.accuracyM,
                         currentBearingDeg = telemetry.bearingDeg,
@@ -587,6 +629,159 @@ fun LiveScreen(
                             .padding(8.dp)
                             .background(Color(0xBB040A12), RoundedCornerShape(8.dp))
                             .padding(horizontal = 8.dp, vertical = 4.dp)
+                    )
+                }
+            }
+        }
+
+        // Active Ghost / Reference Route Pacer & Off-Route Guard Card
+        if (ghostTrack != null) {
+            item {
+                val gs = ghostStatus
+                val borderCol = if (gs?.isOffRoute == true) VektorColors.Coral else VektorColors.Violet
+                Card(
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
+                    border = BorderStroke(1.2.dp, borderCol),
+                    shape = RoundedCornerShape(18.dp)
+                ) {
+                    Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
+                                Icon(Icons.Default.Route, contentDescription = null, tint = borderCol)
+                                Spacer(Modifier.width(8.dp))
+                                Column {
+                                    Text(
+                                        text = stringResource(R.string.live_ghost_title),
+                                        style = MaterialTheme.typography.titleSmall,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                    Text(
+                                        text = ghostTrack!!.name,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = VektorColors.Violet,
+                                        maxLines = 1
+                                    )
+                                }
+                            }
+                            TextButton(onClick = { scope.launch { repo.loadGhostTrack(null) } }) {
+                                Text(stringResource(R.string.live_ghost_clear), color = VektorColors.Coral, fontSize = 12.sp)
+                            }
+                        }
+                        if (gs != null) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = if (gs.isOffRoute) {
+                                        stringResource(
+                                            R.string.live_ghost_off_route_fmt,
+                                            FormatUtils.formatDistance(gs.offRouteDistanceM, settings.unitSystem)
+                                        )
+                                    } else {
+                                        stringResource(
+                                            R.string.live_ghost_on_route_fmt,
+                                            FormatUtils.formatDistance(gs.offRouteDistanceM, settings.unitSystem)
+                                        )
+                                    },
+                                    color = if (gs.isOffRoute) VektorColors.Coral else VektorColors.Emerald,
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 12.sp
+                                )
+                                gs.ghostAheadOrBehindSec?.let { delta ->
+                                    val formatted = FormatUtils.formatDurationCompact(kotlin.math.abs(delta) * 1000L)
+                                    Text(
+                                        text = if (delta >= 0L) {
+                                            stringResource(R.string.live_ghost_ahead_fmt, formatted)
+                                        } else {
+                                            stringResource(R.string.live_ghost_behind_fmt, formatted)
+                                        },
+                                        color = if (delta >= 0L) VektorColors.Emerald else VektorColors.Amber,
+                                        fontWeight = FontWeight.Bold,
+                                        fontSize = 12.sp
+                                    )
+                                }
+                            }
+                            Text(
+                                text = stringResource(
+                                    R.string.live_ghost_progress_fmt,
+                                    (gs.progressFraction * 100f).toInt(),
+                                    FormatUtils.formatDistance(gs.remainingDistanceM, settings.unitSystem),
+                                    FormatUtils.formatAltitude(gs.remainingElevationGainM, settings.unitSystem)
+                                ),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        // Offline Astronomical Daylight & Sunset Safety Card
+        item {
+            Card(
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+                shape = RoundedCornerShape(18.dp)
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(14.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
+                        Icon(
+                            Icons.Default.WbSunny,
+                            contentDescription = null,
+                            tint = if (solarInfo.isDaylight) VektorColors.Amber else VektorColors.Sky
+                        )
+                        Spacer(Modifier.width(10.dp))
+                        Column {
+                            Text(
+                                text = stringResource(R.string.live_solar_title),
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.Bold
+                            )
+                            val detail = when {
+                                solarInfo.isPolarDay -> stringResource(R.string.live_solar_polar_day)
+                                solarInfo.isPolarNight -> stringResource(R.string.live_solar_polar_night)
+                                solarInfo.sunriseEpochMs != null && solarInfo.sunsetEpochMs != null ->
+                                    stringResource(
+                                        R.string.live_solar_times_fmt,
+                                        FormatUtils.formatTime(solarInfo.sunriseEpochMs),
+                                        FormatUtils.formatTime(solarInfo.sunsetEpochMs),
+                                        solarInfo.solarElevationDeg
+                                    )
+                                else -> "—"
+                            }
+                            Text(
+                                text = detail,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                    val remMins = solarInfo.minutesUntilSunset
+                    Text(
+                        text = when {
+                            remMins != null && remMins > 0L -> stringResource(
+                                R.string.live_solar_remaining_fmt,
+                                FormatUtils.formatDurationCompact(remMins * 60_000L)
+                            )
+                            solarInfo.isPolarDay -> "24h"
+                            else -> stringResource(R.string.live_solar_after_sunset)
+                        },
+                        style = MaterialTheme.typography.labelMedium,
+                        color = if (remMins != null && remMins < 60L) VektorColors.Coral else VektorColors.Amber,
+                        fontWeight = FontWeight.Bold
                     )
                 }
             }
@@ -644,12 +839,28 @@ fun LiveScreen(
                                     color = VektorColors.Cyan
                                 )
                             }
-                            backtrackGuidance.estimatedEtaSeconds?.let { eta ->
-                                Text(
-                                    text = stringResource(R.string.live_eta_fmt, FormatUtils.formatDurationCompact(eta * 1000L)),
-                                    style = MaterialTheme.typography.labelLarge,
-                                    color = VektorColors.Emerald
+                            Column(horizontalAlignment = Alignment.End) {
+                                backtrackGuidance.estimatedEtaSeconds?.let { eta ->
+                                    Text(
+                                        text = stringResource(R.string.live_eta_fmt, FormatUtils.formatDurationCompact(eta * 1000L)),
+                                        style = MaterialTheme.typography.labelLarge,
+                                        color = VektorColors.Emerald
+                                    )
+                                }
+                                val toblerSec = BiomechanicsAnalyticsEngine.toblerEtaSeconds(
+                                    backtrackGuidance.distanceMeters,
+                                    backtrackGuidance.elevationDeltaMeters ?: 0.0
                                 )
+                                if (toblerSec > 0L) {
+                                    Text(
+                                        text = stringResource(
+                                            R.string.live_tobler_eta_fmt,
+                                            FormatUtils.formatDurationCompact(toblerSec * 1000L)
+                                        ),
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = VektorColors.Amber
+                                    )
+                                }
                             }
                         }
                     } else {

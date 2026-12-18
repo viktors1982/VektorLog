@@ -87,7 +87,8 @@ enum class TrackColorMode {
 enum class MapOverlayMode {
     TRACKS,
     HEATMAP,
-    FOG_OF_WAR
+    FOG_OF_WAR,
+    EXPLORER_TILES
 }
 
 enum class UnitSystem {

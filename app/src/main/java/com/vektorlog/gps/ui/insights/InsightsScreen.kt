@@ -17,9 +17,15 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.AutoAwesome
+import androidx.compose.material.icons.filled.BatteryChargingFull
+import androidx.compose.material.icons.filled.CalendarMonth
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Eco
 import androidx.compose.material.icons.filled.EmojiEvents
 import androidx.compose.material.icons.filled.Explore
+import androidx.compose.material.icons.filled.FitnessCenter
+import androidx.compose.material.icons.filled.GridView
 import androidx.compose.material.icons.filled.Place
 import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material3.AlertDialog
@@ -57,10 +63,23 @@ import com.vektorlog.gps.R
 import com.vektorlog.gps.VektorLogContainer
 import com.vektorlog.gps.data.model.PlaceCategory
 import com.vektorlog.gps.data.prefs.VektorLogSettings
+import com.vektorlog.gps.domain.BatteryEfficiencyEngine
+import com.vektorlog.gps.domain.CarbonMobilityEngine
+import com.vektorlog.gps.domain.DiscoveredHotspot
+import com.vektorlog.gps.domain.EddingtonEngine
+import com.vektorlog.gps.domain.ExplorerTileEngine
+import com.vektorlog.gps.domain.ExplorerTileSummary
 import com.vektorlog.gps.domain.FogOfWarEngine
 import com.vektorlog.gps.domain.FogOfWarStats
+import com.vektorlog.gps.domain.GeoMath
+import com.vektorlog.gps.domain.SpatialDiscoveryEngine
+import com.vektorlog.gps.domain.TemporalPatternEngine
 import com.vektorlog.gps.domain.TrackAnalyticsEngine
+import com.vektorlog.gps.domain.TrainingLoadEngine
+import com.vektorlog.gps.ui.components.ActivityCalendarHeatmap
 import com.vektorlog.gps.ui.components.DailyDistanceBarChart
+import com.vektorlog.gps.ui.components.HourlyActivityHistogram
+import com.vektorlog.gps.ui.components.TrainingLoadChart
 import com.vektorlog.gps.ui.fogRankLabelRes
 import com.vektorlog.gps.ui.labelRes
 import com.vektorlog.gps.ui.localizedLabel
@@ -88,11 +107,25 @@ fun InsightsScreen(
     val telemetry by repo.liveTelemetry.collectAsStateWithLifecycle()
 
     val lifetime = remember(tracks) { TrackAnalyticsEngine.summarizeLifetime(tracks) }
+    val trainingLoad = remember(tracks) { TrainingLoadEngine.summarize(tracks) }
+    val eddington = remember(tracks, settings.unitSystem) { EddingtonEngine.compute(tracks, settings.unitSystem) }
+    val temporal = remember(tracks) { TemporalPatternEngine.analyze(tracks) }
+    val carbon = remember(tracks) { CarbonMobilityEngine.summarizeLifetime(tracks) }
+    val batteryBenchmarks = remember(tracks) { BatteryEfficiencyEngine.benchmarkProfiles(tracks) }
+
     val fog by produceState(
         initialValue = FogOfWarStats(FogOfWarEngine.DEFAULT_GRID_ZOOM, emptyList(), 0, 0.0, 1, 0f, "Scout"),
         pointCoords
     ) {
         value = withContext(Dispatchers.Default) { FogOfWarEngine.compute(pointCoords) }
+    }
+    val explorerTiles by produceState<ExplorerTileSummary?>(initialValue = null, pointCoords) {
+        value = withContext(Dispatchers.Default) { ExplorerTileEngine.compute(pointCoords) }
+    }
+    val hotspots by produceState<List<DiscoveredHotspot>>(initialValue = emptyList(), tracks, pointCoords, places) {
+        value = withContext(Dispatchers.Default) {
+            SpatialDiscoveryEngine.discoverUnnamedHotspots(tracks, pointCoords, places)
+        }
     }
 
     var showAddPlaceDialog by remember { mutableStateOf(false) }
@@ -187,6 +220,297 @@ fun InsightsScreen(
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
+                }
+            }
+        }
+
+        // Training Load (CTL / ATL / TSB) & Gabbett ACWR Readiness Card
+        item {
+            Card(
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+                shape = RoundedCornerShape(18.dp)
+            ) {
+                Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Icon(Icons.Default.FitnessCenter, contentDescription = null, tint = VektorColors.Cyan)
+                            Spacer(Modifier.width(8.dp))
+                            Text(stringResource(R.string.insights_load_title), fontWeight = FontWeight.Bold)
+                        }
+                        Text(
+                            text = stringResource(trainingLoad.readiness.labelRes()),
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = VektorColors.Emerald
+                        )
+                    }
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                        InsightStat(stringResource(R.string.insights_load_ctl), String.format(Locale.US, "%.1f", trainingLoad.currentCtlFitness))
+                        InsightStat(stringResource(R.string.insights_load_atl), String.format(Locale.US, "%.1f", trainingLoad.currentAtlFatigue))
+                        InsightStat(stringResource(R.string.insights_load_tsb), String.format(Locale.US, "%+.1f", trainingLoad.currentTsbForm))
+                    }
+                    Text(
+                        text = stringResource(
+                            R.string.insights_load_acwr_fmt,
+                            trainingLoad.acwrRatio,
+                            trainingLoad.last7DaysLoad
+                        ),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    TrainingLoadChart(history = trainingLoad.history28Days)
+                }
+            }
+        }
+
+        // VeloViewer / StatsHunters / Squadrats Explorer Tiles (Z14 Max Square & Cluster)
+        explorerTiles?.let { et ->
+            item {
+                Card(
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
+                    border = BorderStroke(1.dp, VektorColors.Amber.copy(alpha = 0.55f)),
+                    shape = RoundedCornerShape(18.dp)
+                ) {
+                    Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Icon(Icons.Default.GridView, contentDescription = null, tint = VektorColors.Amber)
+                            Spacer(Modifier.width(8.dp))
+                            Text(stringResource(R.string.insights_tiles_title), fontWeight = FontWeight.Bold)
+                        }
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                            InsightStat(stringResource(R.string.insights_tiles_max_sq), "${et.maxSquareSize}×${et.maxSquareSize}")
+                            InsightStat(stringResource(R.string.insights_tiles_cluster), "${et.maxClusterSize}")
+                            InsightStat(stringResource(R.string.insights_tiles_z14), "${et.totalTilesZ14}")
+                            InsightStat(stringResource(R.string.insights_tiles_z17), "${et.squadratinhosZ17}")
+                        }
+                        et.nextExpansionHint?.let { hint ->
+                            Text(
+                                text = stringResource(
+                                    R.string.insights_tiles_hint_fmt,
+                                    FormatUtils.formatDistance(hint.distanceFromCenterM, settings.unitSystem),
+                                    GeoMath.cardinalDirection(hint.bearingDeg),
+                                    hint.bearingDeg.toInt()
+                                ),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = VektorColors.Amber
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        // Sir Arthur Eddington Number (E-Score) Card
+        item {
+            Card(
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+                shape = RoundedCornerShape(18.dp)
+            ) {
+                Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(stringResource(R.string.insights_eddington_title), fontWeight = FontWeight.Bold)
+                        Text(
+                            text = stringResource(
+                                R.string.insights_eddington_val_fmt,
+                                eddington.eddingtonNumber,
+                                eddington.unitLabel
+                            ),
+                            fontWeight = FontWeight.Black,
+                            fontSize = 18.sp,
+                            color = VektorColors.Amber
+                        )
+                    }
+                    val nextE = eddington.eddingtonNumber + 1
+                    LinearProgressIndicator(
+                        progress = { (eddington.qualifyingDaysForNext.toFloat() / nextE.toFloat()).coerceIn(0f, 1f) },
+                        modifier = Modifier.fillMaxWidth(),
+                        color = VektorColors.Amber
+                    )
+                    Text(
+                        text = pluralStringResource(
+                            R.plurals.insights_eddington_next_fmt,
+                            eddington.daysNeededForNext,
+                            eddington.daysNeededForNext,
+                            nextE,
+                            eddington.unitLabel
+                        ),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+        }
+
+        // 90-Day Consistency Calendar Heatmap & 24h Circadian Rhythm
+        item {
+            Card(
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+                shape = RoundedCornerShape(18.dp)
+            ) {
+                Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(Icons.Default.CalendarMonth, contentDescription = null, tint = VektorColors.Emerald)
+                        Spacer(Modifier.width(8.dp))
+                        Text(stringResource(R.string.insights_calendar_title), fontWeight = FontWeight.Bold)
+                    }
+                    Text(
+                        text = if (temporal.peakHourOfDay != null) {
+                            stringResource(R.string.insights_calendar_meta_fmt, temporal.activeDaysIn91, temporal.peakHourOfDay)
+                        } else {
+                            stringResource(R.string.insights_calendar_meta_no_peak_fmt, temporal.activeDaysIn91)
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    ActivityCalendarHeatmap(days = temporal.calendar91Days)
+                    HourlyActivityHistogram(hourlyCounts = temporal.hourlyActivityCounts)
+                }
+            }
+        }
+
+        // Carbon Footprint & Active Mobility Offset Ledger
+        item {
+            Card(
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
+                border = BorderStroke(1.dp, VektorColors.Emerald.copy(alpha = 0.45f)),
+                shape = RoundedCornerShape(18.dp)
+            ) {
+                Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(Icons.Default.Eco, contentDescription = null, tint = VektorColors.Emerald)
+                        Spacer(Modifier.width(8.dp))
+                        Text(stringResource(R.string.insights_carbon_title), fontWeight = FontWeight.Bold)
+                    }
+                    Text(
+                        text = stringResource(
+                            R.string.insights_carbon_saved_fmt,
+                            carbon.totalSavedCo2Kg,
+                            carbon.equivalentTreesPerYear
+                        ),
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = VektorColors.Emerald
+                    )
+                    Text(
+                        text = stringResource(R.string.insights_carbon_emitted_fmt, carbon.totalEmittedCo2Kg),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Text(
+                        text = stringResource(R.string.insights_carbon_active_fmt, carbon.activeMobilitySharePct.toInt()),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = VektorColors.Cyan
+                    )
+                    LinearProgressIndicator(
+                        progress = { (carbon.activeMobilitySharePct / 100f).coerceIn(0f, 1f) },
+                        modifier = Modifier.fillMaxWidth(),
+                        color = VektorColors.Emerald
+                    )
+                }
+            }
+        }
+
+        // Profile Battery Efficiency Benchmark
+        if (batteryBenchmarks.isNotEmpty()) {
+            item {
+                Card(
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+                    shape = RoundedCornerShape(18.dp)
+                ) {
+                    Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Icon(Icons.Default.BatteryChargingFull, contentDescription = null, tint = VektorColors.Emerald)
+                            Spacer(Modifier.width(8.dp))
+                            Text(stringResource(R.string.insights_battery_title), fontWeight = FontWeight.Bold)
+                        }
+                        batteryBenchmarks.forEach { b ->
+                            Text(
+                                text = stringResource(
+                                    R.string.insights_battery_row_fmt,
+                                    b.profileName,
+                                    b.sampleTracks,
+                                    b.avgDrainPctPerHour,
+                                    b.estimatedFullChargeHours
+                                ),
+                                fontSize = 12.sp,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        // Auto-Discovered Dwell Hotspots (DBSCAN) with 1-tap Save
+        if (hotspots.isNotEmpty()) {
+            item {
+                Card(
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
+                    border = BorderStroke(1.dp, VektorColors.Violet.copy(alpha = 0.5f)),
+                    shape = RoundedCornerShape(18.dp)
+                ) {
+                    Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Icon(Icons.Default.AutoAwesome, contentDescription = null, tint = VektorColors.Violet)
+                            Spacer(Modifier.width(8.dp))
+                            Text(stringResource(R.string.insights_hotspots_title), fontWeight = FontWeight.Bold)
+                        }
+                        Text(
+                            text = stringResource(R.string.insights_hotspots_desc),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        hotspots.forEachIndexed { idx, spot ->
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Column(Modifier.weight(1f)) {
+                                    Text(
+                                        text = GeoMath.formatCoordinate(spot.latitude, spot.longitude, settings.coordinateFormat),
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = VektorColors.Cyan
+                                    )
+                                    Text(
+                                        text = pluralStringResource(
+                                            R.plurals.insights_hotspot_visits_fmt,
+                                            spot.visitCount,
+                                            spot.visitCount,
+                                            spot.radiusMeters.toInt()
+                                        ),
+                                        fontSize = 11.sp,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                                OutlinedButton(onClick = {
+                                    newPlaceName = context.getString(R.string.insights_hotspot_saved_name_fmt, idx + 1)
+                                    newPlaceCategory = PlaceCategory.FAVORITE
+                                    newPlaceLat = String.format(Locale.US, "%.6f", spot.latitude)
+                                    newPlaceLon = String.format(Locale.US, "%.6f", spot.longitude)
+                                    newPlaceRadius = spot.radiusMeters
+                                    newPlacePrivacy = false
+                                    coordValidationError = false
+                                    showAddPlaceDialog = true
+                                }) {
+                                    Text(stringResource(R.string.insights_hotspot_save_btn), fontSize = 11.sp)
+                                }
+                            }
+                        }
+                    }
                 }
             }
         }

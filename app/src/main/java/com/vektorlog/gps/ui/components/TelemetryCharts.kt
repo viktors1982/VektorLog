@@ -7,9 +7,12 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
@@ -19,13 +22,23 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.vektorlog.gps.R
+import com.vektorlog.gps.domain.CalendarHeatmapDay
 import com.vektorlog.gps.domain.DailyDistanceBar
+import com.vektorlog.gps.domain.DailyLoadPoint
+import com.vektorlog.gps.domain.FrictionSampleG
 import com.vektorlog.gps.domain.GradeDistribution
+import com.vektorlog.gps.domain.SpeedZoneBucket
 import com.vektorlog.gps.ui.theme.VektorColors
+import com.vektorlog.gps.util.FormatUtils
 import java.time.format.TextStyle
 import java.util.Locale
+import kotlin.math.min
+import kotlin.math.sqrt
 
 @Composable
 fun TelemetryLineChart(
@@ -164,6 +177,220 @@ fun GradeDistributionBar(
             if (w > 0.5f) {
                 drawRect(color = color, topLeft = Offset(cursorX, 0f), size = Size(w, size.height))
                 cursorX += w
+            }
+        }
+    }
+}
+
+@Composable
+fun SpeedZonesBarChart(
+    zones: List<SpeedZoneBucket>,
+    modifier: Modifier = Modifier
+) {
+    val zoneColors = listOf(
+        Color(0xFF38BDF8), // Z1 Recovery
+        VektorColors.Emerald, // Z2 Endurance
+        VektorColors.Cyan,    // Z3 Tempo
+        VektorColors.Amber,   // Z4 Threshold
+        VektorColors.Coral    // Z5 Peak
+    )
+    Column(modifier = modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+        zones.forEachIndexed { idx, bucket ->
+            val col = zoneColors.getOrElse(idx) { VektorColors.Cyan }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Text(
+                    text = stringResource(R.string.zone_label_fmt, bucket.zoneIndex),
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = col,
+                    modifier = Modifier.width(24.dp)
+                )
+                Canvas(
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(10.dp)
+                ) {
+                    drawRoundRect(
+                        color = Color(0xFF1A2633),
+                        size = size,
+                        cornerRadius = CornerRadius(5f, 5f)
+                    )
+                    val w = size.width * bucket.timeShareFraction.coerceIn(0f, 1f)
+                    if (w > 1f) {
+                        drawRoundRect(
+                            color = col,
+                            size = Size(w, size.height),
+                            cornerRadius = CornerRadius(5f, 5f)
+                        )
+                    }
+                }
+                Text(
+                    text = "${(bucket.timeShareFraction * 100f).toInt()}% • ${FormatUtils.formatDurationCompact(bucket.durationMs)}",
+                    fontSize = 10.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.width(74.dp)
+                )
+            }
+        }
+    }
+}
+
+/**
+ * Motorsport-style G-G Friction Circle Canvas plotting lateral vs. longitudinal G forces
+ * inside concentric 0.25G / 0.50G / 1.00G reference rings.
+ */
+@Composable
+fun FrictionCircleChart(
+    samples: List<FrictionSampleG>,
+    modifier: Modifier = Modifier
+) {
+    Canvas(modifier = modifier.size(136.dp)) {
+        val r = min(size.width, size.height) / 2f - 6f
+        val c = Offset(size.width / 2f, size.height / 2f)
+        val ringColor = VektorColors.Cyan.copy(alpha = 0.22f)
+        drawCircle(ringColor, radius = r, center = c, style = Stroke(1.4f))
+        drawCircle(ringColor, radius = r * 0.5f, center = c, style = Stroke(1f))
+        drawCircle(ringColor, radius = r * 0.25f, center = c, style = Stroke(1f))
+        drawLine(ringColor, Offset(c.x - r, c.y), Offset(c.x + r, c.y), 1f)
+        drawLine(ringColor, Offset(c.x, c.y - r), Offset(c.x, c.y + r), 1f)
+
+        val maxScaleG = 1.0f
+        for (s in samples) {
+            val nx = (s.lateralG / maxScaleG).coerceIn(-1f, 1f)
+            val ny = (-s.longitudinalG / maxScaleG).coerceIn(-1f, 1f) // +accel UP, -brake DOWN
+            val gMag = sqrt(s.lateralG * s.lateralG + s.longitudinalG * s.longitudinalG)
+            val dotColor = when {
+                gMag >= 0.45f -> VektorColors.Coral
+                gMag >= 0.25f -> VektorColors.Amber
+                else -> VektorColors.Emerald
+            }
+            drawCircle(
+                color = dotColor.copy(alpha = 0.72f),
+                radius = 3.2f,
+                center = Offset(c.x + nx * r, c.y + ny * r)
+            )
+        }
+    }
+}
+
+/**
+ * 28-day CTL (Fitness cyan) vs ATL (Fatigue amber) dual-line Banister training load chart.
+ */
+@Composable
+fun TrainingLoadChart(
+    history: List<DailyLoadPoint>,
+    modifier: Modifier = Modifier
+) {
+    Canvas(
+        modifier = modifier
+            .fillMaxWidth()
+            .height(92.dp)
+    ) {
+        if (history.size < 2) return@Canvas
+        val maxVal = history.maxOf { maxOf(it.ctlFitness, it.atlFatigue) }.coerceAtLeast(10f)
+        val dx = size.width / (history.size - 1).toFloat()
+
+        val ctlPath = Path()
+        val atlPath = Path()
+        history.forEachIndexed { i, pt ->
+            val x = i * dx
+            val ctlY = size.height - ((pt.ctlFitness / maxVal).coerceIn(0f, 1f) * (size.height - 10f)) - 5f
+            val atlY = size.height - ((pt.atlFatigue / maxVal).coerceIn(0f, 1f) * (size.height - 10f)) - 5f
+            if (i == 0) {
+                ctlPath.moveTo(x, ctlY)
+                atlPath.moveTo(x, atlY)
+            } else {
+                ctlPath.lineTo(x, ctlY)
+                atlPath.lineTo(x, atlY)
+            }
+        }
+        drawPath(atlPath, color = VektorColors.Amber, style = Stroke(width = 2.6f, cap = StrokeCap.Round))
+        drawPath(ctlPath, color = VektorColors.Cyan, style = Stroke(width = 3.2f, cap = StrokeCap.Round))
+    }
+}
+
+/**
+ * GitHub-style 13-week (91-day) Activity Consistency Calendar Heatmap.
+ */
+@Composable
+fun ActivityCalendarHeatmap(
+    days: List<CalendarHeatmapDay>,
+    modifier: Modifier = Modifier
+) {
+    val palette = listOf(
+        Color(0xFF15202B),
+        Color(0xFF0A4A3E),
+        Color(0xFF0D7C64),
+        VektorColors.Emerald,
+        VektorColors.Cyan
+    )
+    Canvas(
+        modifier = modifier
+            .fillMaxWidth()
+            .height(86.dp)
+    ) {
+        if (days.isEmpty()) return@Canvas
+        val cols = 13
+        val rows = 7
+        val gap = 3.5f
+        val cellW = ((size.width - gap * (cols - 1)) / cols).coerceAtLeast(4f)
+        val cellH = ((size.height - gap * (rows - 1)) / rows).coerceAtLeast(4f)
+        val cellSize = min(cellW, cellH)
+        val startX = (size.width - (cols * cellSize + (cols - 1) * gap)) / 2f
+
+        days.take(91).forEachIndexed { idx, day ->
+            val col = idx / 7
+            val row = idx % 7
+            val x = startX + col * (cellSize + gap)
+            val y = row * (cellSize + gap)
+            drawRoundRect(
+                color = palette[day.intensityLevel.coerceIn(0, 4)],
+                topLeft = Offset(x, y),
+                size = Size(cellSize, cellSize),
+                cornerRadius = CornerRadius(3f, 3f)
+            )
+        }
+    }
+}
+
+/**
+ * 24-hour circadian mobility activity histogram (00:00 .. 23:00).
+ */
+@Composable
+fun HourlyActivityHistogram(
+    hourlyCounts: List<Int>,
+    modifier: Modifier = Modifier
+) {
+    val maxC = (hourlyCounts.maxOrNull() ?: 0).coerceAtLeast(1)
+    Column(modifier = modifier.fillMaxWidth()) {
+        Canvas(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(48.dp)
+        ) {
+            if (hourlyCounts.size < 24) return@Canvas
+            val slot = size.width / 24f
+            val barW = (slot * 0.68f).coerceAtLeast(2f)
+            hourlyCounts.take(24).forEachIndexed { h, c ->
+                val frac = (c.toFloat() / maxC.toFloat()).coerceIn(0f, 1f)
+                val bh = if (c > 0) (size.height * frac).coerceAtLeast(4f) else 2f
+                val x = h * slot + (slot - barW) / 2f
+                drawRoundRect(
+                    color = if (c > 0) VektorColors.Sky else Color(0xFF1C2936),
+                    topLeft = Offset(x, size.height - bh),
+                    size = Size(barW, bh),
+                    cornerRadius = CornerRadius(3f, 3f)
+                )
+            }
+        }
+        Spacer(Modifier.height(2.dp))
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+            listOf("00h", "06h", "12h", "18h", "23h").forEach { lbl ->
+                Text(lbl, fontSize = 9.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
         }
     }
