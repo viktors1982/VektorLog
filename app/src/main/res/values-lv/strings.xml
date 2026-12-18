@@ -386,6 +386,7 @@
     <string name="card_redacted_notice">Maršruts slēpts (Privātuma zonā)</string>
     <string name="card_privacy_hidden_notice">Maršruts slēpts (Privātuma vairogs)</string>
     <string name="card_timestamp_anonymized">Laika zīmogs anonimizēts</string>
+    <string name="card_anonymized_title">Privāts maršruts</string>
     <string name="card_stat_distance">DISTANCE</string>
     <string name="card_stat_duration">ILGUMS</string>
     <string name="card_stat_elev_gain">KĀPUMS</string>

@@ -375,6 +375,7 @@
     <string name="card_redacted_notice">Route Redacted (Inside Privacy Zone)</string>
     <string name="card_privacy_hidden_notice">Route Hidden by Privacy Shield</string>
     <string name="card_timestamp_anonymized">Timestamp Anonymized</string>
+    <string name="card_anonymized_title">Private Route</string>
     <string name="card_stat_distance">DISTANCE</string>
     <string name="card_stat_duration">DURATION</string>
     <string name="card_stat_elev_gain">ELEV GAIN</string>

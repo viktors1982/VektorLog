@@ -60,6 +60,127 @@ object RouteCardRenderer {
     }
 
     /**
+     * Formats the headline track title on the OLED story card.
+     * When [PrivacyExportOptions.stripTimestamps] is true, auto-generated date/time track names
+     * (e.g. `"Track Oct 27 • 08:15"`, `"Maršruts okt. 27 • 08:15"`, `"Timeline 2026-05-01"`)
+     * and embedded dates/clock times are scrubbed so recording routine timestamps never leak.
+     */
+    internal fun resolveCardTitle(
+        trackName: String,
+        privacyOptions: PrivacyExportOptions,
+        fallbackTitle: String = ""
+    ): String {
+        val effectiveFallback = fallbackTitle.trim().ifBlank { "Private Route" }
+        return GeoPrivacyObfuscator.sanitizeTrackTitle(
+            rawName = trackName,
+            stripTimestamps = privacyOptions.stripTimestamps,
+            fallbackTitle = effectiveFallback
+        ).take(28)
+    }
+
+    /**
+     * Retains only finite-coordinate polyline segments with at least 2 points so orphaned
+     * 1-point remnants after Privacy Zone splits or Endpoint Cropping never warp the viewport
+     * or draw floating disconnected dots without a route line.
+     */
+    internal fun drawableSegments(
+        visibleSegments: List<List<TrackPointEntity>>
+    ): List<List<TrackPointEntity>> {
+        return visibleSegments.mapNotNull { seg ->
+            val finite = seg.filter { it.latitude.isFinite() && it.longitude.isFinite() }
+            if (finite.size >= 2) finite else null
+        }
+    }
+
+    /**
+     * Projects drawable route segments into card canvas coordinates inside `[left, right] x [top, bottom]`
+     * with inner padding [pad], continuously unwrapping longitude across the ±180° antimeridian so
+     * dateline crossings and Planar Laplace DP perturbations near ±180° render cleanly at full scale.
+     */
+    internal fun projectSegmentsToCanvas(
+        visibleSegments: List<List<TrackPointEntity>>,
+        left: Float,
+        top: Float,
+        right: Float,
+        bottom: Float,
+        pad: Float = 64f
+    ): List<List<Pair<Float, Float>>> {
+        val drawable = drawableSegments(visibleSegments)
+        if (drawable.isEmpty()) return emptyList()
+
+        var hasPrev = false
+        var prevRawX = 0.0
+        var prevUnwrappedX = 0.0
+        val unwrappedSegments = drawable.map { seg ->
+            seg.map { pt ->
+                val n = GeoMath.latLonToNormalized(pt.latitude, pt.longitude)
+                val unwrappedX = if (!hasPrev) {
+                    hasPrev = true
+                    n.x
+                } else {
+                    var dx = n.x - prevRawX
+                    if (dx > 0.5) dx -= 1.0
+                    if (dx < -0.5) dx += 1.0
+                    prevUnwrappedX + dx
+                }
+                prevRawX = n.x
+                prevUnwrappedX = unwrappedX
+                unwrappedX to n.y
+            }
+        }
+
+        var minX = Double.POSITIVE_INFINITY
+        var maxX = Double.NEGATIVE_INFINITY
+        var minY = Double.POSITIVE_INFINITY
+        var maxY = Double.NEGATIVE_INFINITY
+        for (seg in unwrappedSegments) {
+            for ((ux, uy) in seg) {
+                if (ux < minX) minX = ux
+                if (ux > maxX) maxX = ux
+                if (uy < minY) minY = uy
+                if (uy > maxY) maxY = uy
+            }
+        }
+
+        val availW = ((right - left) - pad * 2f).toDouble().coerceAtLeast(1.0)
+        val availH = ((bottom - top) - pad * 2f).toDouble().coerceAtLeast(1.0)
+        val rawSpanX = maxX - minX
+        val rawSpanY = maxY - minY
+
+        if (rawSpanX < 1e-9 && rawSpanY < 1e-9) {
+            val cx = (left + right) / 2f
+            val cy = (top + bottom) / 2f
+            return unwrappedSegments.map { seg -> seg.map { cx to cy } }
+        }
+
+        val scaleX = if (rawSpanX > 1e-9) availW / rawSpanX else Double.POSITIVE_INFINITY
+        val scaleY = if (rawSpanY > 1e-9) availH / rawSpanY else Double.POSITIVE_INFINITY
+        val scale = minOf(scaleX, scaleY)
+        val offsetX = left + pad + ((availW - rawSpanX * scale) / 2.0).toFloat()
+        val offsetY = top + pad + ((availH - rawSpanY * scale) / 2.0).toFloat()
+
+        return unwrappedSegments.map { seg ->
+            seg.map { (ux, uy) ->
+                val px = offsetX + ((ux - minX) * scale).toFloat()
+                val py = offsetY + ((uy - minY) * scale).toFloat()
+                px to py
+            }
+        }
+    }
+
+    internal fun resolveDisplayedPointCount(
+        originalPoints: List<TrackPointEntity>,
+        visibleSegments: List<List<TrackPointEntity>>,
+        trackPointCount: Int
+    ): Int {
+        if (originalPoints.isEmpty()) return trackPointCount.coerceAtLeast(0)
+        val drawableCount = drawableSegments(visibleSegments).sumOf { it.size }
+        if (drawableCount > 0) return drawableCount
+        val visibleCount = visibleSegments.sumOf { it.size }
+        return if (visibleCount == originalPoints.size) visibleCount else 0
+    }
+
+    /**
      * Formats the date/time subtitle line under the track name on the OLED story card.
      * When [PrivacyExportOptions.stripTimestamps] is true, the real recording timestamp
      * ([startedAtMs]) is NEVER returned — returns [scrubbedLabel] (or empty string if omitted).
@@ -96,8 +217,9 @@ object RouteCardRenderer {
         privacyOptions: PrivacyExportOptions
     ): Boolean {
         if (originalPoints.isEmpty()) return false
+        if (drawableSegments(visibleSegments).isNotEmpty()) return false
         val visiblePointCount = visibleSegments.sumOf { it.size }
-        if (visiblePointCount >= 2 || visiblePointCount >= originalPoints.size) return false
+        if (visiblePointCount >= originalPoints.size) return false
         val hasZoneRedaction = privacyOptions.redactPrivacyZones && privacyZones.any { it.isPrivacyZone }
         val hasEndpointCrop = privacyOptions.endpointTrimMeters > 0.0
         return hasZoneRedaction || hasEndpointCrop
@@ -114,225 +236,228 @@ object RouteCardRenderer {
     ): File {
         val effOpts = privacyOptions ?: PrivacyExportOptions(redactPrivacyZones = redactPrivacy)
         val visibleSegments = selectVisibleSegments(points, privacyZones, effOpts.redactPrivacyZones, effOpts)
-        val drawPoints = visibleSegments.flatten()
         val l10n = AppLocaleManager.wrapContext(context)
         val l10nLocale = l10n.resources.configuration.locales.let { if (!it.isEmpty) it[0] else Locale.getDefault() }
 
         val width = 1080
         val height = 1350
         val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
-        val canvas = Canvas(bitmap)
+        try {
+            val canvas = Canvas(bitmap)
 
-        // Pure OLED black backdrop
-        canvas.drawColor(Color.BLACK)
+            // Pure OLED black backdrop
+            canvas.drawColor(Color.BLACK)
 
-        // Subtle tactical border frame
-        val borderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.parseColor("#162A38")
-            style = Paint.Style.STROKE
-            strokeWidth = 3f
-        }
-        canvas.drawRoundRect(RectF(36f, 36f, width - 36f, height - 36f), 42f, 42f, borderPaint)
-
-        // Header
-        val titlePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.parseColor("#00E5FF")
-            textSize = 44f
-            typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
-            letterSpacing = 0.08f
-        }
-        canvas.drawText("VEKTORLOG", 84f, 126f, titlePaint)
-
-        val badgePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.parseColor("#10B981")
-            textSize = 30f
-            typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
-            textAlign = Paint.Align.RIGHT
-        }
-        canvas.drawText(
-            l10n.getString(track.transportMode.labelRes()).uppercase(l10nLocale),
-            width - 84f,
-            122f,
-            badgePaint
-        )
-
-        val namePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.WHITE
-            textSize = 54f
-            typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
-        }
-        canvas.drawText(track.name.take(28), 84f, 206f, namePaint)
-
-        val datePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.parseColor("#8FA3B3")
-            textSize = 30f
-        }
-        val dateSubtitle = resolveDateSubtitle(
-            startedAtMs = track.startedAtMs,
-            privacyOptions = effOpts,
-            scrubbedLabel = l10n.getString(R.string.card_timestamp_anonymized)
-        )
-        if (dateSubtitle.isNotEmpty()) {
-            canvas.drawText(dateSubtitle, 84f, 254f, datePaint)
-        }
-
-        // Route viewport box
-        val mapRect = RectF(84f, 300f, width - 84f, 920f)
-        val mapBgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.parseColor("#060D14")
-            style = Paint.Style.FILL
-        }
-        canvas.drawRoundRect(mapRect, 32f, 32f, mapBgPaint)
-
-        // Tactical grid lines inside route box
-        val gridPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.parseColor("#0E1F2E")
-            strokeWidth = 1.5f
-        }
-        for (i in 1..7) {
-            val gx = mapRect.left + mapRect.width() * (i / 8f)
-            canvas.drawLine(gx, mapRect.top, gx, mapRect.bottom, gridPaint)
-        }
-        for (i in 1..5) {
-            val gy = mapRect.top + mapRect.height() * (i / 6f)
-            canvas.drawLine(mapRect.left, gy, mapRect.right, gy, gridPaint)
-        }
-
-        // Draw route polyline segments fitted into mapRect (never drawing across redacted privacy zones)
-        if (drawPoints.size >= 2) {
-            val norms = drawPoints.map { GeoMath.latLonToNormalized(it.latitude, it.longitude) }
-            val minX = norms.minOf { it.x }
-            val maxX = norms.maxOf { it.x }
-            val minY = norms.minOf { it.y }
-            val maxY = norms.maxOf { it.y }
-            val spanX = (maxX - minX).coerceAtLeast(1e-7)
-            val spanY = (maxY - minY).coerceAtLeast(1e-7)
-
-            val pad = 64f
-            val availW = mapRect.width() - pad * 2
-            val availH = mapRect.height() - pad * 2
-            val scale = minOf(availW / spanX, availH / spanY)
-            val offsetX = mapRect.left + pad + (availW - (spanX * scale).toFloat()) / 2f
-            val offsetY = mapRect.top + pad + (availH - (spanY * scale).toFloat()) / 2f
-
-            val path = Path()
-            for (seg in visibleSegments) {
-                if (seg.size < 2) continue
-                seg.forEachIndexed { idx, pt ->
-                    val n = GeoMath.latLonToNormalized(pt.latitude, pt.longitude)
-                    val px = offsetX + ((n.x - minX) * scale).toFloat()
-                    val py = offsetY + ((n.y - minY) * scale).toFloat()
-                    if (idx == 0) path.moveTo(px, py) else path.lineTo(px, py)
-                }
-            }
-
-            // Outer glow
-            val glowPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                color = Color.parseColor("#4400E5FF")
+            // Subtle tactical border frame
+            val borderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = Color.parseColor("#162A38")
                 style = Paint.Style.STROKE
-                strokeWidth = 22f
-                strokeCap = Paint.Cap.ROUND
-                strokeJoin = Paint.Join.ROUND
+                strokeWidth = 3f
             }
-            canvas.drawPath(path, glowPaint)
+            canvas.drawRoundRect(RectF(36f, 36f, width - 36f, height - 36f), 42f, 42f, borderPaint)
 
-            // Main gradient stroke
-            val routePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                style = Paint.Style.STROKE
-                strokeWidth = 9f
-                strokeCap = Paint.Cap.ROUND
-                strokeJoin = Paint.Join.ROUND
-                shader = LinearGradient(
-                    mapRect.left, mapRect.top, mapRect.right, mapRect.bottom,
-                    intArrayOf(
-                        Color.parseColor("#00E5FF"),
-                        Color.parseColor("#10B981"),
-                        Color.parseColor("#F59E0B")
-                    ),
-                    null,
-                    Shader.TileMode.CLAMP
-                )
+            // Header
+            val titlePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = Color.parseColor("#00E5FF")
+                textSize = 44f
+                typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+                letterSpacing = 0.08f
             }
-            canvas.drawPath(path, routePaint)
+            canvas.drawText("VEKTORLOG", 84f, 126f, titlePaint)
 
-            // Start & End dots (of visible redacted route only)
-            val firstN = norms.first()
-            val lastN = norms.last()
-            val sx = offsetX + ((firstN.x - minX) * scale).toFloat()
-            val sy = offsetY + ((firstN.y - minY) * scale).toFloat()
-            val ex = offsetX + ((lastN.x - minX) * scale).toFloat()
-            val ey = offsetY + ((lastN.y - minY) * scale).toFloat()
-            val startDot = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.parseColor("#10B981") }
-            val endDot = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.parseColor("#FF5252") }
-            canvas.drawCircle(sx, sy, 14f, startDot)
-            canvas.drawCircle(ex, ey, 14f, endDot)
-        } else if (isRouteHiddenByPrivacy(points, visibleSegments, privacyZones, effOpts)) {
-            val shieldPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                color = Color.parseColor("#8FA3B3")
-                textSize = 32f
-                textAlign = Paint.Align.CENTER
-            }
-            val noticeRes = if (effOpts.endpointTrimMeters > 0.0) {
-                R.string.card_privacy_hidden_notice
-            } else {
-                R.string.card_redacted_notice
+            val badgePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = Color.parseColor("#10B981")
+                textSize = 30f
+                typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+                textAlign = Paint.Align.RIGHT
             }
             canvas.drawText(
-                l10n.getString(noticeRes),
-                mapRect.centerX(),
-                mapRect.centerY(),
-                shieldPaint
+                l10n.getString(track.transportMode.labelRes()).uppercase(l10nLocale),
+                width - 84f,
+                122f,
+                badgePaint
             )
-        }
 
-        // Stats grid (2 rows x 3 columns)
-        val stats = listOf(
-            l10n.getString(R.string.card_stat_distance) to FormatUtils.formatDistance(track.distanceMeters, unitSystem),
-            l10n.getString(R.string.card_stat_duration) to FormatUtils.formatDuration(track.totalDurationMs),
-            l10n.getString(R.string.card_stat_elev_gain) to "+${FormatUtils.formatAltitude(track.elevationGainM, unitSystem)}",
-            l10n.getString(R.string.card_stat_avg_speed) to FormatUtils.formatSpeed(track.avgSpeedMps, unitSystem),
-            l10n.getString(R.string.card_stat_max_speed) to FormatUtils.formatSpeed(track.maxSpeedMps, unitSystem),
-            l10n.getString(R.string.card_stat_points) to "${track.pointCount}"
-        )
+            val namePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = Color.WHITE
+                textSize = 54f
+                typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+            }
+            val cardTitle = resolveCardTitle(
+                trackName = track.name,
+                privacyOptions = effOpts,
+                fallbackTitle = l10n.getString(R.string.card_anonymized_title)
+            )
+            canvas.drawText(cardTitle, 84f, 206f, namePaint)
 
-        val labelPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.parseColor("#78909C")
-            textSize = 26f
-            letterSpacing = 0.06f
-        }
-        val valuePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.WHITE
-            textSize = 44f
-            typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
-        }
+            val datePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = Color.parseColor("#8FA3B3")
+                textSize = 30f
+            }
+            val dateSubtitle = resolveDateSubtitle(
+                startedAtMs = track.startedAtMs,
+                privacyOptions = effOpts,
+                scrubbedLabel = l10n.getString(R.string.card_timestamp_anonymized)
+            )
+            if (dateSubtitle.isNotEmpty()) {
+                canvas.drawText(dateSubtitle, 84f, 254f, datePaint)
+            }
 
-        val colW = (width - 168f) / 3f
-        stats.forEachIndexed { idx, (label, value) ->
-            val col = idx % 3
-            val row = idx / 3
-            val x = 84f + col * colW
-            val y = 1005f + row * 135f
-            canvas.drawText(label, x, y, labelPaint)
-            canvas.drawText(value, x, y + 54f, valuePaint)
-        }
+            // Route viewport box
+            val mapRect = RectF(84f, 300f, width - 84f, 920f)
+            val mapBgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = Color.parseColor("#060D14")
+                style = Paint.Style.FILL
+            }
+            canvas.drawRoundRect(mapRect, 32f, 32f, mapBgPaint)
 
-        val footerPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.parseColor("#546E7A")
-            textSize = 24f
-        }
-        val privacyNote = when (resolvePrivacyBadge(privacyZones, effOpts)) {
-            CardPrivacyBadge.PRIVACY_SHIELD_ACTIVE -> " • ${l10n.getString(R.string.card_footer_privacy_shield)}"
-            CardPrivacyBadge.PRIVACY_ZONES_ONLY -> " • ${l10n.getString(R.string.card_footer_privacy_protected)}"
-            CardPrivacyBadge.NONE -> ""
-        }
-        canvas.drawText("${l10n.getString(R.string.card_footer_telemetry)}$privacyNote", 84f, height - 76f, footerPaint)
+            // Tactical grid lines inside route box
+            val gridPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = Color.parseColor("#0E1F2E")
+                strokeWidth = 1.5f
+            }
+            for (i in 1..7) {
+                val gx = mapRect.left + mapRect.width() * (i / 8f)
+                canvas.drawLine(gx, mapRect.top, gx, mapRect.bottom, gridPaint)
+            }
+            for (i in 1..5) {
+                val gy = mapRect.top + mapRect.height() * (i / 6f)
+                canvas.drawLine(mapRect.left, gy, mapRect.right, gy, gridPaint)
+            }
 
-        val dir = File(context.cacheDir, "cards").apply { mkdirs() }
-        val file = File(dir, "vektorlog_route_${track.id}.png")
-        FileOutputStream(file).use { out ->
-            bitmap.compress(Bitmap.CompressFormat.PNG, 95, out)
+            // Draw route polyline segments fitted into mapRect (never bridging redacted privacy zones)
+            val projectedSegments = projectSegmentsToCanvas(
+                visibleSegments = visibleSegments,
+                left = mapRect.left,
+                top = mapRect.top,
+                right = mapRect.right,
+                bottom = mapRect.bottom,
+                pad = 64f
+            )
+            if (projectedSegments.isNotEmpty()) {
+                val path = Path()
+                for (seg in projectedSegments) {
+                    seg.forEachIndexed { idx, (px, py) ->
+                        if (idx == 0) path.moveTo(px, py) else path.lineTo(px, py)
+                    }
+                }
+
+                // Outer glow
+                val glowPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                    color = Color.parseColor("#4400E5FF")
+                    style = Paint.Style.STROKE
+                    strokeWidth = 22f
+                    strokeCap = Paint.Cap.ROUND
+                    strokeJoin = Paint.Join.ROUND
+                }
+                canvas.drawPath(path, glowPaint)
+
+                // Main gradient stroke
+                val routePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                    style = Paint.Style.STROKE
+                    strokeWidth = 9f
+                    strokeCap = Paint.Cap.ROUND
+                    strokeJoin = Paint.Join.ROUND
+                    shader = LinearGradient(
+                        mapRect.left, mapRect.top, mapRect.right, mapRect.bottom,
+                        intArrayOf(
+                            Color.parseColor("#00E5FF"),
+                            Color.parseColor("#10B981"),
+                            Color.parseColor("#F59E0B")
+                        ),
+                        null,
+                        Shader.TileMode.CLAMP
+                    )
+                }
+                canvas.drawPath(path, routePaint)
+
+                // Start & End dots (strictly on rendered drawable polyline endpoints)
+                val (sx, sy) = projectedSegments.first().first()
+                val (ex, ey) = projectedSegments.last().last()
+                val startDot = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.parseColor("#10B981") }
+                val endDot = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.parseColor("#FF5252") }
+                canvas.drawCircle(sx, sy, 14f, startDot)
+                canvas.drawCircle(ex, ey, 14f, endDot)
+            } else if (isRouteHiddenByPrivacy(points, visibleSegments, privacyZones, effOpts)) {
+                val shieldPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                    color = Color.parseColor("#8FA3B3")
+                    textSize = 32f
+                    textAlign = Paint.Align.CENTER
+                }
+                val noticeRes = if (effOpts.endpointTrimMeters > 0.0) {
+                    R.string.card_privacy_hidden_notice
+                } else {
+                    R.string.card_redacted_notice
+                }
+                canvas.drawText(
+                    l10n.getString(noticeRes),
+                    mapRect.centerX(),
+                    mapRect.centerY(),
+                    shieldPaint
+                )
+            }
+
+            // Stats grid (2 rows x 3 columns)
+            val displayedPoints = resolveDisplayedPointCount(points, visibleSegments, track.pointCount)
+            val stats = listOf(
+                l10n.getString(R.string.card_stat_distance) to FormatUtils.formatDistance(track.distanceMeters, unitSystem),
+                l10n.getString(R.string.card_stat_duration) to FormatUtils.formatDuration(track.totalDurationMs),
+                l10n.getString(R.string.card_stat_elev_gain) to "+${FormatUtils.formatAltitude(track.elevationGainM, unitSystem)}",
+                l10n.getString(R.string.card_stat_avg_speed) to FormatUtils.formatSpeed(track.avgSpeedMps, unitSystem),
+                l10n.getString(R.string.card_stat_max_speed) to FormatUtils.formatSpeed(track.maxSpeedMps, unitSystem),
+                l10n.getString(R.string.card_stat_points) to "$displayedPoints"
+            )
+
+            val labelPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = Color.parseColor("#78909C")
+                textSize = 26f
+                letterSpacing = 0.06f
+            }
+            val valuePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = Color.WHITE
+                textSize = 44f
+                typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+            }
+
+            val colW = (width - 168f) / 3f
+            stats.forEachIndexed { idx, (label, value) ->
+                val col = idx % 3
+                val row = idx / 3
+                val x = 84f + col * colW
+                val y = 1005f + row * 135f
+                canvas.drawText(label, x, y, labelPaint)
+                canvas.drawText(value, x, y + 54f, valuePaint)
+            }
+
+            val footerPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = Color.parseColor("#546E7A")
+                textSize = 24f
+            }
+            val privacyNote = when (resolvePrivacyBadge(privacyZones, effOpts)) {
+                CardPrivacyBadge.PRIVACY_SHIELD_ACTIVE -> " • ${l10n.getString(R.string.card_footer_privacy_shield)}"
+                CardPrivacyBadge.PRIVACY_ZONES_ONLY -> " • ${l10n.getString(R.string.card_footer_privacy_protected)}"
+                CardPrivacyBadge.NONE -> ""
+            }
+            canvas.drawText("${l10n.getString(R.string.card_footer_telemetry)}$privacyNote", 84f, height - 76f, footerPaint)
+
+            val dir = File(context.cacheDir, "cards").apply { mkdirs() }
+            val file = File(dir, "vektorlog_route_${track.id}.png")
+            val tmpFile = File.createTempFile("vektorlog_route_${track.id}_", ".tmp", dir)
+            try {
+                FileOutputStream(tmpFile).use { out ->
+                    bitmap.compress(Bitmap.CompressFormat.PNG, 95, out)
+                }
+                if (!tmpFile.renameTo(file)) {
+                    tmpFile.copyTo(file, overwrite = true)
+                    tmpFile.delete()
+                }
+            } catch (e: Throwable) {
+                tmpFile.delete()
+                throw e
+            }
+            return file
+        } finally {
+            bitmap.recycle()
         }
-        bitmap.recycle()
-        return file
     }
 }

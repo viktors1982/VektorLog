@@ -56,6 +56,58 @@ object GeoPrivacyObfuscator {
     const val ANONYMIZED_EPOCH_MS = 946_684_800_000L // 2000-01-01T00:00:00Z
     private val secureRng = SecureRandom()
 
+    private val AUTO_DEFAULT_TRACK_REGEX = Regex(
+        """(?iu)^\s*(?:track|maršruts)\s+[^•\n]{1,32}•\s*\d{1,2}:\d{2}(?:\s*\([^)]*\))?\s*$"""
+    )
+    private val AUTO_TIMELINE_TRACK_REGEX = Regex(
+        """(?iu)^\s*timeline\s+\d{4}-\d{2}-\d{2}(?:\s*\([^)]*\))?\s*$"""
+    )
+    private val ISO_DATETIME_REGEX = Regex(
+        """\b\d{4}-\d{2}-\d{2}(?:[T\s]\d{1,2}:\d{2}(?::\d{2})?(?:\.\d+)?(?:Z|[+-]\d{2}:?\d{2})?)?\b"""
+    )
+    private val NUMERIC_DATE_REGEX = Regex(
+        """\b(?:\d{4}[./]\d{1,2}[./]\d{1,2}|\d{1,2}[./]\d{1,2}[./]\d{2,4})\b"""
+    )
+    private val CLOCK_TIME_REGEX = Regex(
+        """(?i)\b\d{1,2}:\d{2}(?::\d{2})?(?:\s*(?:AM|PM))?\b(?!\s*/\s*(?:km|mi|nm)\b)"""
+    )
+    private val EMPTY_PARENS_REGEX = Regex("""\s*\(\s*\)""")
+    private val STRAY_SEPARATORS_REGEX = Regex("""(?:\s*[•|—–-]\s*){2,}""")
+    private val MULTI_SPACE_REGEX = Regex("""\s{2,}""")
+    private val GENERIC_STUB_REGEX = Regex("""(?iu)^(?:track|maršruts|timeline)(?:\s*\([^)]*\))?$""")
+
+    /**
+     * When [stripTimestamps] is enabled, scrubs auto-generated recording date/time patterns
+     * (e.g. `"Track Oct 27 • 08:15"`, `"Maršruts okt. 27 • 08:15"`, `"Timeline 2026-05-01"`)
+     * and embedded calendar dates / wall-clock times from a track title so timestamps are not
+     * leaked via track names or filenames while preserving custom non-temporal titles & pace strings.
+     */
+    fun sanitizeTrackTitle(
+        rawName: String,
+        stripTimestamps: Boolean,
+        fallbackTitle: String = "VektorLog Track"
+    ): String {
+        if (!stripTimestamps) return rawName
+        val trimmed = rawName.trim()
+        val safeFallback = fallbackTitle.trim().ifBlank { "VektorLog Track" }
+        if (trimmed.isEmpty()) return safeFallback
+        if (AUTO_DEFAULT_TRACK_REGEX.matches(trimmed) || AUTO_TIMELINE_TRACK_REGEX.matches(trimmed)) {
+            return safeFallback
+        }
+        val stripped = trimmed
+            .replace(ISO_DATETIME_REGEX, " ")
+            .replace(NUMERIC_DATE_REGEX, " ")
+            .replace(CLOCK_TIME_REGEX, " ")
+            .replace(EMPTY_PARENS_REGEX, "")
+            .replace(STRAY_SEPARATORS_REGEX, " ")
+            .replace(MULTI_SPACE_REGEX, " ")
+            .trim { it.isWhitespace() || it in "•|-–—:,/" }
+        if (stripped.isEmpty() || GENERIC_STUB_REGEX.matches(stripped)) {
+            return safeFallback
+        }
+        return stripped
+    }
+
     fun obfuscate(
         points: List<TrackPointEntity>,
         waypoints: List<WaypointEntity>,
@@ -369,9 +421,12 @@ object GeoPrivacyObfuscator {
     }
 
     fun offsetLatLonMeters(lat: Double, lon: Double, dxEastMeters: Double, dyNorthMeters: Double): GeoPoint {
-        val dLat = dyNorthMeters / 111_132.92
+        if (!lat.isFinite() || !lon.isFinite()) return GeoPoint(0.0, 0.0)
+        val safeDx = if (dxEastMeters.isFinite()) dxEastMeters else 0.0
+        val safeDy = if (dyNorthMeters.isFinite()) dyNorthMeters else 0.0
+        val dLat = safeDy / 111_132.92
         val cosLat = cos(Math.toRadians(lat.coerceIn(-89.0, 89.0))).coerceAtLeast(0.01)
-        val dLon = dxEastMeters / (111_319.49 * cosLat)
+        val dLon = safeDx / (111_319.49 * cosLat)
         return GeoPoint(
             latitude = (lat + dLat).coerceIn(-89.9999, 89.9999),
             longitude = GeoMath.normalizeLon(lon + dLon)

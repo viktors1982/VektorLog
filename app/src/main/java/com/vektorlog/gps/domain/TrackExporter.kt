@@ -39,13 +39,14 @@ object TrackExporter {
         val obf = GeoPrivacyObfuscator.obfuscate(points, waypoints, places, effOpts)
         val redacted = RedactionResult(obf.points, obf.waypoints, obf.totalRemovedPoints, obf.totalRemovedWaypoints)
         val metaTimeMs = if (effOpts.stripTimestamps) GeoPrivacyObfuscator.ANONYMIZED_EPOCH_MS else track.startedAtMs
+        val exportName = GeoPrivacyObfuscator.sanitizeTrackTitle(track.name, effOpts.stripTimestamps)
         val sb = StringBuilder(redacted.points.size * 140 + 512)
         sb.appendLine("""<?xml version="1.0" encoding="UTF-8"?>""")
         sb.appendLine(
             """<gpx version="1.1" creator="VektorLog Android" xmlns="http://www.topografix.com/GPX/1/1" xmlns:vektor="https://vektorlog.app/ns/1">"""
         )
         sb.appendLine("  <metadata>")
-        sb.appendLine("    <name>${escapeXml(track.name)}</name>")
+        sb.appendLine("    <name>${escapeXml(exportName)}</name>")
         if (track.notes.isNotBlank()) {
             sb.appendLine("    <desc>${escapeXml(track.notes)}</desc>")
         }
@@ -71,7 +72,7 @@ object TrackExporter {
         }
 
         sb.appendLine("  <trk>")
-        sb.appendLine("    <name>${escapeXml(track.name)}</name>")
+        sb.appendLine("    <name>${escapeXml(exportName)}</name>")
         sb.appendLine("    <type>${escapeXml(track.transportMode.name)}</type>")
         sb.appendLine("    <trkseg>")
         for (pt in redacted.points) {
@@ -98,7 +99,7 @@ object TrackExporter {
         sb.appendLine("</gpx>")
 
         return ExportPayload(
-            fileName = "${sanitizeFilename(track.name)}.gpx",
+            fileName = "${sanitizeFilename(exportName)}.gpx",
             mimeType = "application/gpx+xml",
             content = sb.toString(),
             redactedPoints = redacted.redactedPointCount,
@@ -117,11 +118,12 @@ object TrackExporter {
         val effOpts = privacyOptions ?: PrivacyExportOptions(redactPrivacyZones = redactPrivacyZones)
         val obf = GeoPrivacyObfuscator.obfuscate(points, waypoints, places, effOpts)
         val redacted = RedactionResult(obf.points, obf.waypoints, obf.totalRemovedPoints, obf.totalRemovedWaypoints)
+        val exportName = GeoPrivacyObfuscator.sanitizeTrackTitle(track.name, effOpts.stripTimestamps)
         val sb = StringBuilder(redacted.points.size * 40 + 1024)
         sb.appendLine("""<?xml version="1.0" encoding="UTF-8"?>""")
         sb.appendLine("""<kml xmlns="http://www.opengis.net/kml/2.2">""")
         sb.appendLine("  <Document>")
-        sb.appendLine("    <name>${escapeXml(track.name)}</name>")
+        sb.appendLine("    <name>${escapeXml(exportName)}</name>")
         sb.appendLine("    <description>${escapeXml(track.notes)}</description>")
         sb.appendLine("""    <Style id="vektorLine"><LineStyle><color>ffffe500</color><width>4</width></LineStyle></Style>""")
 
@@ -142,7 +144,7 @@ object TrackExporter {
         }
 
         sb.appendLine("    <Placemark>")
-        sb.appendLine("      <name>${escapeXml(track.name)}</name>")
+        sb.appendLine("      <name>${escapeXml(exportName)}</name>")
         sb.appendLine("      <styleUrl>#vektorLine</styleUrl>")
         sb.appendLine("      <LineString>")
         sb.appendLine("        <tessellate>1</tessellate>")
@@ -160,7 +162,7 @@ object TrackExporter {
         sb.appendLine("</kml>")
 
         return ExportPayload(
-            fileName = "${sanitizeFilename(track.name)}.kml",
+            fileName = "${sanitizeFilename(exportName)}.kml",
             mimeType = "application/vnd.google-earth.kml+xml",
             content = sb.toString(),
             redactedPoints = redacted.redactedPointCount,
@@ -180,6 +182,7 @@ object TrackExporter {
         val obf = GeoPrivacyObfuscator.obfuscate(points, waypoints, places, effOpts)
         val redacted = RedactionResult(obf.points, obf.waypoints, obf.totalRemovedPoints, obf.totalRemovedWaypoints)
         val metaTimeMs = if (effOpts.stripTimestamps) GeoPrivacyObfuscator.ANONYMIZED_EPOCH_MS else track.startedAtMs
+        val exportName = GeoPrivacyObfuscator.sanitizeTrackTitle(track.name, effOpts.stripTimestamps)
         val exportedDistanceM = if (obf.totalRemovedPoints > 0) {
             var sum = 0.0
             for (i in 1 until redacted.points.size) {
@@ -212,7 +215,7 @@ object TrackExporter {
             .put(
                 "properties",
                 JSONObject()
-                    .put("name", track.name)
+                    .put("name", exportName)
                     .put("notes", track.notes)
                     .put("transportMode", track.transportMode.name)
                     .put("distanceMeters", exportedDistanceM)
@@ -257,7 +260,7 @@ object TrackExporter {
             .put("features", features)
 
         return ExportPayload(
-            fileName = "${sanitizeFilename(track.name)}.geojson",
+            fileName = "${sanitizeFilename(exportName)}.geojson",
             mimeType = "application/geo+json",
             content = root.toString(2),
             redactedPoints = redacted.redactedPointCount,
@@ -298,8 +301,9 @@ object TrackExporter {
                 )
             )
         }
+        val exportName = GeoPrivacyObfuscator.sanitizeTrackTitle(track.name, effOpts.stripTimestamps)
         return ExportPayload(
-            fileName = "${sanitizeFilename(track.name)}.csv",
+            fileName = "${sanitizeFilename(exportName)}.csv",
             mimeType = "text/csv",
             content = sb.toString(),
             redactedPoints = redacted.redactedPointCount
@@ -384,13 +388,14 @@ object TrackExporter {
 
         sb.appendLine("        </Track>")
         sb.appendLine("      </Lap>")
-        sb.appendLine("      <Notes>${escapeXml(track.name)}</Notes>")
+        val exportName = GeoPrivacyObfuscator.sanitizeTrackTitle(track.name, effOpts.stripTimestamps)
+        sb.appendLine("      <Notes>${escapeXml(exportName)}</Notes>")
         sb.appendLine("    </Activity>")
         sb.appendLine("  </Activities>")
         sb.appendLine("</TrainingCenterDatabase>")
 
         return ExportPayload(
-            fileName = "${sanitizeFilename(track.name)}.tcx",
+            fileName = "${sanitizeFilename(exportName)}.tcx",
             mimeType = "application/vnd.garmin.tcx+xml",
             content = sb.toString(),
             redactedPoints = redacted.redactedPointCount
@@ -438,8 +443,9 @@ object TrackExporter {
             )
             sb.appendLine("$${ggaBody}*${nmeaChecksum(ggaBody)}")
         }
+        val exportName = GeoPrivacyObfuscator.sanitizeTrackTitle(track.name, effOpts.stripTimestamps)
         return ExportPayload(
-            fileName = "${sanitizeFilename(track.name)}.nmea",
+            fileName = "${sanitizeFilename(exportName)}.nmea",
             mimeType = "text/plain",
             content = sb.toString(),
             redactedPoints = redacted.redactedPointCount
@@ -479,8 +485,9 @@ object TrackExporter {
         val racePred = RacePredictorEngine.analyzeTrack(pts, track.transportMode)
         val altPhys = AltitudePhysiologyEngine.evaluate(basic.maxAltitudeM)
 
+        val exportName = GeoPrivacyObfuscator.sanitizeTrackTitle(track.name, effOpts.stripTimestamps)
         val sb = StringBuilder(2048)
-        sb.appendLine("# VektorLog Super-Analytics Report: ${track.name}")
+        sb.appendLine("# VektorLog Super-Analytics Report: $exportName")
         sb.appendLine()
         sb.appendLine("- **Date (UTC)**: ${formatIso(metaTimeMs)}")
         sb.appendLine("- **Transport Mode**: ${track.transportMode.name}")
@@ -539,7 +546,7 @@ object TrackExporter {
         }
 
         return ExportPayload(
-            fileName = "${sanitizeFilename(track.name)}_report.md",
+            fileName = "${sanitizeFilename(exportName)}_report.md",
             mimeType = "text/markdown",
             content = sb.toString(),
             redactedPoints = redacted.redactedPointCount

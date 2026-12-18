@@ -348,10 +348,14 @@ fun TrackDetailScreen(
         }
     }
 
+    var isSharingCard by remember { mutableStateOf(false) }
+
     fun shareExportFile(format: String) {
         scope.launch {
             val payload = withContext(Dispatchers.IO) {
-                repo.exportTrack(trackId, format, settings.privacyRedactionOnExport)
+                val currentSettings = container.settingsRepository.getCurrentSettings()
+                val privacyOpts = currentSettings.privacyExportOptions()
+                repo.exportTrack(trackId, format, privacyOpts.redactPrivacyZones, privacyOpts)
             } ?: return@launch
             val dir = File(context.cacheDir, "exports").apply { mkdirs() }
             val outFile = File(dir, payload.fileName)
@@ -372,38 +376,41 @@ fun TrackDetailScreen(
     }
 
     fun shareOledCard() {
-        val t = track ?: return
+        if (isSharingCard) return
+        val fallbackTrack = track
+        isSharingCard = true
         scope.launch {
-            val currentSettings = withContext(Dispatchers.IO) {
-                container.settingsRepository.getCurrentSettings()
+            try {
+                val file = withContext(Dispatchers.IO) {
+                    val t = repo.getTrackById(trackId) ?: fallbackTrack ?: return@withContext null
+                    val currentSettings = container.settingsRepository.getCurrentSettings()
+                    val privacyOpts = currentSettings.privacyExportOptions()
+                    val trackPoints = repo.getPointsForTrack(t.id)
+                    val zones = if (privacyOpts.redactPrivacyZones) {
+                        repo.getPrivacyZones()
+                    } else {
+                        emptyList()
+                    }
+                    RouteCardRenderer.renderToFile(
+                        context = context,
+                        track = t,
+                        points = trackPoints,
+                        privacyZones = zones,
+                        redactPrivacy = privacyOpts.redactPrivacyZones,
+                        unitSystem = currentSettings.unitSystem,
+                        privacyOptions = privacyOpts
+                    )
+                } ?: return@launch
+                val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
+                val intent = Intent(Intent.ACTION_SEND).apply {
+                    type = "image/png"
+                    putExtra(Intent.EXTRA_STREAM, uri)
+                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                }
+                context.startActivity(Intent.createChooser(intent, context.getString(R.string.action_share_card)))
+            } finally {
+                isSharingCard = false
             }
-            val privacyOpts = currentSettings.privacyExportOptions()
-            val trackPoints = withContext(Dispatchers.IO) {
-                repo.getPointsForTrack(t.id)
-            }
-            val zones = if (privacyOpts.redactPrivacyZones) {
-                withContext(Dispatchers.IO) { repo.getPrivacyZones() }
-            } else {
-                emptyList()
-            }
-            val file = withContext(Dispatchers.IO) {
-                RouteCardRenderer.renderToFile(
-                    context = context,
-                    track = t,
-                    points = trackPoints,
-                    privacyZones = zones,
-                    redactPrivacy = privacyOpts.redactPrivacyZones,
-                    unitSystem = currentSettings.unitSystem,
-                    privacyOptions = privacyOpts
-                )
-            }
-            val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
-            val intent = Intent(Intent.ACTION_SEND).apply {
-                type = "image/png"
-                putExtra(Intent.EXTRA_STREAM, uri)
-                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-            }
-            context.startActivity(Intent.createChooser(intent, context.getString(R.string.action_share_card)))
         }
     }
 

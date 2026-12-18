@@ -654,4 +654,184 @@ class V3HardeningAndRegressionTest {
             )
         )
     }
+
+    @Test
+    fun routeCardRenderer_scrubsAutoTimestampTitlesHandlesSingletonOrphansAndUnwrapsAntimeridian() {
+        val t0 = 1_730_000_000_000L // 2024-10-27 UTC
+        val stripOpts = PrivacyExportOptions(redactPrivacyZones = false, stripTimestamps = true)
+        val keepOpts = PrivacyExportOptions(redactPrivacyZones = false, stripTimestamps = false)
+
+        // 1. Auto-generated EN/LV default track names & Google Timeline names MUST NOT leak date/time when stripTimestamps=true
+        assertEquals(
+            "Private Route",
+            RouteCardRenderer.resolveCardTitle("Track Oct 27 • 08:15", stripOpts, fallbackTitle = "Private Route")
+        )
+        assertEquals(
+            "Track Oct 27 • 08:15",
+            RouteCardRenderer.resolveCardTitle("Track Oct 27 • 08:15", keepOpts, fallbackTitle = "Private Route")
+        )
+        assertEquals(
+            "Privāts maršruts",
+            RouteCardRenderer.resolveCardTitle("Maršruts okt. 27 • 08:15", stripOpts, fallbackTitle = "Privāts maršruts")
+        )
+        assertEquals(
+            "Privāts maršruts",
+            RouteCardRenderer.resolveCardTitle("Maršruts dec. 18 • 17:31 (1. daļa)", stripOpts, fallbackTitle = "Privāts maršruts")
+        )
+        assertEquals(
+            "Private Route",
+            RouteCardRenderer.resolveCardTitle("Timeline 2026-05-01", stripOpts, fallbackTitle = "Private Route")
+        )
+        assertEquals(
+            "Morning Run",
+            RouteCardRenderer.resolveCardTitle("Morning Run 2024-10-27 08:15", stripOpts, fallbackTitle = "Private Route")
+        )
+        assertEquals(
+            "Riga Trail",
+            RouteCardRenderer.resolveCardTitle("Riga Trail • 27.10.2024 • 06:30", stripOpts, fallbackTitle = "Private Route")
+        )
+        // Custom non-temporal names & pace strings MUST remain intact
+        assertEquals(
+            "Sigulda Ridge 10K",
+            RouteCardRenderer.resolveCardTitle("Sigulda Ridge 10K", stripOpts, fallbackTitle = "Private Route")
+        )
+        assertEquals(
+            "5:30/km Tempo Run",
+            RouteCardRenderer.resolveCardTitle("5:30/km Tempo Run", stripOpts, fallbackTitle = "Private Route")
+        )
+        assertEquals(
+            "Route 66 Loop #2",
+            RouteCardRenderer.resolveCardTitle("Route 66 Loop #2", stripOpts, fallbackTitle = "Private Route")
+        )
+
+        // TrackExporter MUST also scrub auto-generated timestamp titles & filenames when stripTimestamps=true
+        val autoNamedTrack = TrackEntity(
+            id = 42L,
+            name = "Track Oct 27 • 08:15",
+            startedAtMs = t0,
+            transportMode = TransportMode.RUNNING
+        )
+        val stepDegLat = 100.0 / 111_132.92
+        val basePts = (0..20).map { i ->
+            TrackPointEntity(
+                trackId = 42L,
+                timestampMs = t0 + i * 10_000L,
+                latitude = 56.95 + i * stepDegLat,
+                longitude = 24.10
+            )
+        }
+        val gpxExport = TrackExporter.exportGpx(autoNamedTrack, basePts, emptyList(), emptyList(), false, stripOpts)
+        assertFalse("GPX content must not leak default name timestamp", gpxExport.content.contains("08:15") || gpxExport.content.contains("Oct 27"))
+        assertFalse("GPX filename must not leak default name timestamp", gpxExport.fileName.contains("08_15") || gpxExport.fileName.contains("Oct"))
+        val geoExport = TrackExporter.exportGeoJson(autoNamedTrack, basePts, emptyList(), emptyList(), false, stripOpts)
+        assertFalse("GeoJSON must not leak default name timestamp", geoExport.content.contains("08:15") || geoExport.content.contains("Oct 27"))
+        val mdReport = TrackExporter.exportAnalyticsReport(autoNamedTrack, basePts, emptyList(), false, stripOpts)
+        assertFalse("Markdown report must not leak default name timestamp", mdReport.content.contains("08:15") || mdReport.content.contains("Oct 27"))
+
+        // 2. Singleton orphan segments [[p4], [p16]] after Privacy Zone split + Endpoint Crop MUST trigger hidden notice
+        // 21 points (0m..2000m); middle Privacy Zone centered at 1000m radius 550m redacts indices 5..15 (500m..1500m)
+        val wideMidZone = SavedPlaceEntity(
+            id = 20L,
+            name = "Campus",
+            category = PlaceCategory.WORK,
+            latitude = basePts[10].latitude,
+            longitude = basePts[10].longitude,
+            radiusMeters = 550f,
+            isPrivacyZone = true,
+            createdAtMs = t0
+        )
+        val splitTrimOpts = PrivacyExportOptions(redactPrivacyZones = true, endpointTrimMeters = 350.0)
+        val twoSingletons = RouteCardRenderer.selectVisibleSegments(basePts, listOf(wideMidZone), true, splitTrimOpts)
+        assertEquals("Expected 2 singleton segments [[p4], [p16]]", 2, twoSingletons.size)
+        assertEquals(1, twoSingletons[0].size)
+        assertEquals(1, twoSingletons[1].size)
+        assertTrue(
+            "Zero drawable polyline segments remain from [[p4], [p16]]",
+            RouteCardRenderer.drawableSegments(twoSingletons).isEmpty()
+        )
+        assertTrue(
+            "Projected canvas segments MUST be empty when no segment has >= 2 points",
+            RouteCardRenderer.projectSegmentsToCanvas(twoSingletons, 84f, 300f, 996f, 920f).isEmpty()
+        )
+        assertTrue(
+            "[[p4], [p16]] with no drawable line MUST trigger hidden-route privacy notice",
+            RouteCardRenderer.isRouteHiddenByPrivacy(basePts, twoSingletons, listOf(wideMidZone), splitTrimOpts)
+        )
+
+        // 3. Mixed [[p4], [p16, p17]]: orphan [p4] MUST be excluded so [p16, p17] fills viewport cleanly
+        val pts22 = basePts + TrackPointEntity(
+            trackId = 42L,
+            timestampMs = t0 + 21 * 10_000L,
+            latitude = 56.95 + 21 * stepDegLat,
+            longitude = 24.10
+        )
+        val mixedSegs = RouteCardRenderer.selectVisibleSegments(pts22, listOf(wideMidZone), true, splitTrimOpts)
+        assertEquals(2, mixedSegs.size)
+        assertEquals(1, mixedSegs[0].size)
+        assertEquals(2, mixedSegs[1].size)
+        assertFalse(RouteCardRenderer.isRouteHiddenByPrivacy(pts22, mixedSegs, listOf(wideMidZone), splitTrimOpts))
+        val mixedProjected = RouteCardRenderer.projectSegmentsToCanvas(mixedSegs, 84f, 300f, 996f, 920f, pad = 64f)
+        assertEquals("Only the drawable 2-point segment should be projected", 1, mixedProjected.size)
+        assertEquals(2, mixedProjected[0].size)
+        // Straight N-S segment [p16, p17] must span full inner vertical height (920 - 300 - 128 = 492px), not squashed by p4!
+        val ySpan = kotlin.math.abs(mixedProjected[0][0].second - mixedProjected[0][1].second)
+        assertEquals("Drawable segment must fill full padded viewport height", 492f, ySpan, 1.5f)
+        // Horizontally centered at (84 + 996) / 2 = 540px
+        assertEquals(540f, mixedProjected[0][0].first, 1.0f)
+
+        // Displayed point count reflects drawn privacy-safe points rather than leaking raw track.pointCount
+        assertEquals(2, RouteCardRenderer.resolveDisplayedPointCount(pts22, mixedSegs, trackPointCount = 22))
+        assertEquals(0, RouteCardRenderer.resolveDisplayedPointCount(basePts, twoSingletons, trackPointCount = 21))
+        assertEquals(0, RouteCardRenderer.resolveDisplayedPointCount(basePts, emptyList(), trackPointCount = 21))
+        assertEquals(99, RouteCardRenderer.resolveDisplayedPointCount(emptyList(), emptyList(), trackPointCount = 99))
+
+        // 4. Antimeridian (±180°) crossing with Planar Laplace DP MUST unwrap cleanly without a full-world horizontal slash
+        val datelinePts = listOf(179.994, 179.997, 179.9995, -179.9985, -179.995, -179.992).mapIndexed { i, lon ->
+            TrackPointEntity(
+                trackId = 50L,
+                timestampMs = t0 + i * 10_000L,
+                latitude = -16.80 + i * 0.0005,
+                longitude = lon
+            )
+        }
+        val datelineRng = Random(123L)
+        val datelineObf = RouteCardRenderer.selectVisibleSegments(
+            points = datelinePts,
+            privacyZones = emptyList(),
+            redactPrivacy = false,
+            privacyOptions = PrivacyExportOptions(
+                redactPrivacyZones = false,
+                geoIndistinguishabilityRadiusMeters = 40.0
+            ),
+            randomDouble = { datelineRng.nextDouble() }
+        )
+        val datelineProj = RouteCardRenderer.projectSegmentsToCanvas(datelineObf, 84f, 300f, 996f, 920f, pad = 64f)
+        assertEquals(1, datelineProj.size)
+        val projPts = datelineProj[0]
+        assertEquals(datelinePts.size, projPts.size)
+        assertTrue("All projected coords must be finite & inside padded mapRect", projPts.all { (x, y) ->
+            x.isFinite() && y.isFinite() && x in 147f..933f && y in 363f..857f
+        })
+        // Without antimeridian unwrapping, the crossing step jumps ~784px across the entire canvas;
+        // unwrapped, every consecutive step is a modest fraction of width (< 400px) and overall direction is West->East
+        val maxStepX = projPts.zipWithNext { a, b -> kotlin.math.abs(b.first - a.first) }.max()
+        assertTrue("Antimeridian crossing must not jump across canvas width (maxStepX=$maxStepX)", maxStepX < 400f)
+        assertTrue("Overall eastbound route must end to the right of its start", projPts.last().first > projPts.first().first + 200f)
+
+        // 5. Degenerate stationary track & NaN coordinates project safely without NaN/Infinity
+        val stationaryPts = listOf(
+            TrackPointEntity(trackId = 51L, timestampMs = t0, latitude = 56.95, longitude = 24.10),
+            TrackPointEntity(trackId = 51L, timestampMs = t0 + 1000L, latitude = 56.95, longitude = 24.10),
+            TrackPointEntity(trackId = 51L, timestampMs = t0 + 2000L, latitude = Double.NaN, longitude = 24.10)
+        )
+        val stationaryProj = RouteCardRenderer.projectSegmentsToCanvas(listOf(stationaryPts), 84f, 300f, 996f, 920f, pad = 64f)
+        assertEquals(1, stationaryProj.size)
+        assertEquals(2, stationaryProj[0].size)
+        assertEquals(540f, stationaryProj[0][0].first, 0.5f)
+        assertEquals(610f, stationaryProj[0][0].second, 0.5f)
+
+        // offsetLatLonMeters handles NaN safely
+        val safeOff = GeoPrivacyObfuscator.offsetLatLonMeters(Double.NaN, 24.10, 10.0, 10.0)
+        assertTrue(safeOff.latitude.isFinite() && safeOff.longitude.isFinite())
+    }
 }
